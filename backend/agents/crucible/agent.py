@@ -21,7 +21,7 @@ from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_response import LlmResponse
 from google.adk.tools import google_search
-from google.adk.workflow import JoinNode, Workflow
+from google.adk.workflow import JoinNode, RetryConfig, Workflow
 from google.genai import types
 from pydantic import ValidationError
 
@@ -43,6 +43,37 @@ from .seats import (
 _LEAKED_TAG = re.compile(r"</?[a-z][a-z_]*>")
 
 log = logging.getLogger(__name__)
+
+# A meeting is paid for as a whole, so one bad answer or a short outage shouldn't lose it: a model call that ends in an
+# error or an unusable answer runs once more, 1.5-4.5 s later (LiteLLM's own retries of 429/5xx don't pause). Only
+# failures that end the call are retried. A timed-out call may still finish, and be billed, upstream, so a timeout ends
+# the meeting rather than paying for the same answer twice. A retry repeats that one call; finished nodes never rerun.
+RETRY_ONCE = RetryConfig(
+    max_attempts=2,
+    initial_delay=3.0,
+    jitter=0.5,
+    exceptions=[
+        "ValidationError",  # the answer doesn't fit the node's output schema (cut off, missing a field, bad value)
+        "EmptyAnswer",  # no answer text at all
+        "APIError",  # the provider refused or failed: LiteLLM's errors (OpenAI's APIError) and google-genai's
+    ],
+)
+# A hung call ends the meeting instead of holding it open. The slowest node in the recordings, the Researcher with web
+# search, took under 50 s. The frontend relies on this bound to tell a running meeting from a stopped one after a
+# reload (STALE_MS in frontend/src/lib/useBoardRun.ts).
+CALL_TIMEOUT = 120.0
+
+
+class EmptyAnswer(ValueError):
+    """The model finished without answer text. ADK only marks that on the event, which would let the meeting go on."""
+
+
+def reject_empty_answer(callback_context: CallbackContext, llm_response: LlmResponse) -> LlmResponse | None:
+    """Raises on an empty final answer, so the node fails and RETRY_ONCE retries it."""
+    parts = llm_response.content.parts if llm_response.content else None
+    if llm_response.partial or any(part.text and part.text.strip() and not part.thought for part in parts or []):
+        return None
+    raise EmptyAnswer(f"{callback_context.agent_name} returned no answer.")
 
 
 def strip_leaked_tags(callback_context: CallbackContext, llm_response: LlmResponse) -> LlmResponse | None:
@@ -116,7 +147,9 @@ def _seat_agent(seat: Seat, round_no: int) -> LlmAgent:
         instruction=seat_instruction(seat),
         include_contents="none",
         output_schema=seat.round1_schema if round_no == 1 else seat.round2_schema,
-        after_model_callback=strip_leaked_tags,
+        after_model_callback=[reject_empty_answer, strip_leaked_tags],
+        retry_config=RETRY_ONCE,
+        timeout=CALL_TIMEOUT,
     )
 
 
@@ -129,7 +162,9 @@ researcher = LlmAgent(
     include_contents="none",
     output_schema=Evidence,
     output_key="evidence",
-    after_model_callback=strip_leaked_tags,
+    after_model_callback=[reject_empty_answer, strip_leaked_tags],
+    retry_config=RETRY_ONCE,
+    timeout=CALL_TIMEOUT,
 )
 
 chairman = LlmAgent(
@@ -140,7 +175,9 @@ chairman = LlmAgent(
     include_contents="none",
     output_schema=Verdict,
     output_key="verdict",
-    after_model_callback=strip_leaked_tags,
+    after_model_callback=[reject_empty_answer, strip_leaked_tags],
+    retry_config=RETRY_ONCE,
+    timeout=CALL_TIMEOUT,
 )
 
 root_agent = Workflow(

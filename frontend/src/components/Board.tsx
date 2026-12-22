@@ -2,7 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { DECISION_COPY } from '../lib/decisionCopy'
-import { CLIENT_DECISION_MISSING, CLIENT_INVALID, CLIENT_REPLAY_MISSING, humanizeErrors } from '../lib/errors'
+import { CLIENT_DECISION_MISSING, CLIENT_REPLAY_MISSING, humanizeErrors } from '../lib/errors'
 import { recordingFacts, REPLAYS } from '../lib/replay'
 import { REPLAY_SPEEDS, useBoardRun, type RunSource } from '../lib/useBoardRun'
 import { SEATS } from '../seats'
@@ -51,9 +51,10 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
   const { board, transport } = run
   const replay = source.mode === 'replay'
   const saved = source.mode === 'saved'
-  const error = humanizeErrors(board.errors)
-  // An unreadable answer is left out but doesn't end the meeting; any other error does.
-  const stopped = !board.verdict && (board.errors.some((e) => e.code !== CLIENT_INVALID) || transport === 'done')
+  // The backend retries a failed model call once (agent.py), and an unreadable answer is left out, so an error alone
+  // doesn't end the meeting: it has stopped when the stream ends without a verdict.
+  const stopped = !board.verdict && transport === 'done'
+  const error = stopped ? humanizeErrors(board.errors) : null
   const missing: Missing | null =
     source.mode === 'replay' && board.errors.some((e) => e.code === CLIENT_REPLAY_MISSING)
       ? { kind: 'recording', name: source.name }

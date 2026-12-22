@@ -62,7 +62,7 @@ flowchart TB
 
 | Path | What lives there |
 |---|---|
-| `backend/agents/crucible/agent.py` | The workflow graph: ADK 2.x `Workflow` + `JoinNode`; seats in a round run in parallel. A model call that fails or answers off-schema runs once more; one that passes 120 s ends the meeting |
+| `backend/agents/crucible/agent.py` | The workflow graph: ADK 2.x `Workflow` + `JoinNode`; seats in a round run in parallel. A model call runs once more after a 429 or 5xx, or an empty or off-schema answer; a timeout, a dropped connection, any other 4xx or a withheld answer (SAFETY) ends the meeting, and so does a call past 120 s or a meeting past 280 s |
 | `backend/agents/crucible/schemas.py` | Pydantic schemas for every model output, mirrored in `frontend/src/types.ts` |
 | `backend/agents/crucible/seats.py` | Seat charges and the briefing each seat sees; seats cite shared evidence as F1, F2… |
 | `backend/agents/crucible/sources.py` | `check_sources`: opens every cited link after the Researcher |

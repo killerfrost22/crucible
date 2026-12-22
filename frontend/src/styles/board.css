@@ -1749,8 +1749,8 @@
 
 /* ── Recording label ──────────────────────────────────────────────────── */
 
-/* A line under the playback controls says how the recording was made. `contain: inline-size` keeps it from widening
-   the group, so the header row keeps exactly the width the controls need and the line fits whatever is left. */
+/* A line under the playback controls says how the recording was made. Below 800px `contain: inline-size` keeps it from
+   widening the group, so the header row keeps exactly the width the controls need and the line fits whatever is left. */
 .replay:has(.replay__meta) {
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -1769,6 +1769,25 @@
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* From 800px the whole label shows, so the group takes the wider of the controls and the label: Chromium on Linux at
+   100% scaling rounds every glyph to a whole pixel, which makes this label about 5px wider than the controls. Any
+   width the label adds goes to the empty first column, so the controls keep their size and stay flush right. */
+@media (min-width: 800px) {
+  .replay:has(.replay__meta) {
+    display: grid;
+    grid-template-columns: 1fr repeat(4, auto);
+  }
+
+  .replay__badge {
+    grid-column: 2;
+  }
+
+  .replay__meta {
+    grid-column: 1 / -1;
+    contain: none;
+  }
 }
 
 /* The narrower the controls, the less of the label shows; all of it stays in the badge's title and accessible text. */

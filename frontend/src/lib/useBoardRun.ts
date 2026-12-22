@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { AdkEvent, Feedback, Intake, Ratification } from '../types'
-import { ApiError, createSession, deleteDecision, existingUserId, getSessionState, ratify, runBoard, saveFeedback, userId } from './api'
+import { ApiError, createSession, deleteDecision, existingUserId, getSession, ratify, runBoard, saveFeedback, userId, type SavedSession } from './api'
 import { boardFromState, initialBoard, reduceBoard, type BoardState } from './board'
 import { isObject } from './validate'
 import { CLIENT_DECISION_MISSING, CLIENT_INCOMPLETE, CLIENT_NETWORK, CLIENT_REPLAY, CLIENT_REPLAY_MISSING } from './errors'
@@ -35,6 +35,29 @@ export interface BoardRun {
   /** Saves it; rejects with a sentence for the owner. */
   submitFeedback: (useful: boolean, note: string) => Promise<void>
 }
+
+/**
+ * Leaving the page doesn't always stop a meeting on the server, so a reopened decision without a verdict may still be
+ * running. Every model call answers, fails or times out within 120 s (CALL_TIMEOUT in backend/agents/crucible/agent.py),
+ * and each of those saves an event: a meeting that has saved nothing for longer than this has stopped.
+ */
+const STALE_MS = 150_000
+/** How often a reopened, still-running meeting is fetched again. */
+const WATCH_EVERY_MS = 4_000
+
+// Executor form, not Promise.withResolvers: the site still supports Safari releases before 17.4.
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
 
 function transportError(error: unknown): AdkEvent {
   if (error instanceof ApiError) return { errorCode: error.code ?? `HTTP_${error.status}`, errorMessage: error.detail ?? error.message }
@@ -115,14 +138,37 @@ export function useBoardRun(source: RunSource, onSession?: (id: string) => void)
         setTransport('done')
         return () => abort.abort()
       }
-      getSessionState(user, source.id, signal)
-        .then((state) => {
+      /** Shows what the server holds; true once it holds a verdict. */
+      const show = ({ state }: SavedSession) => {
+        const restored = boardFromState(state)
+        dispatch({ restore: restored })
+        setRatification(savedRatification(state.ratification))
+        setFeedback(savedFeedback(state.feedback))
+        return restored.verdict !== null
+      }
+      getSession(user, source.id, signal)
+        .then(async (saved) => {
           if (signal.aborted) return
           session.current = { user, id: source.id }
           setStored(true)
-          dispatch({ restore: boardFromState(state) })
-          setRatification(savedRatification(state.ratification))
-          setFeedback(savedFeedback(state.feedback))
+          const finished = show(saved)
+          // Unfinished and saved to lately: follow it until the verdict lands or it goes quiet. A clock running behind
+          // the server's can't stretch the wait past STALE_MS.
+          let seen = saved.updatedAt
+          let quietSince = Math.min(Date.now(), seen * 1000)
+          if (!finished && Date.now() - quietSince < STALE_MS) {
+            setTransport('streaming')
+            while (Date.now() - quietSince < STALE_MS) {
+              await sleep(WATCH_EVERY_MS, signal)
+              // A failed fetch is a quiet interval: the next one tries again.
+              const next = await getSession(user, source.id, signal).catch(() => null)
+              if (signal.aborted) return
+              if (!next || next.updatedAt === seen) continue
+              seen = next.updatedAt
+              quietSince = Date.now()
+              if (show(next)) break
+            }
+          }
           setTransport('done')
         })
         .catch((error: unknown) => {

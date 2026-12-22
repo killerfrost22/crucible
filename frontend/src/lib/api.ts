@@ -55,11 +55,22 @@ export class ApiError extends Error {
   }
 }
 
-/** A saved decision's session state (intake, evidence, round1, round2, verdict, ratification). No model runs. */
-export async function getSessionState(user: string, sessionId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+export interface SavedSession {
+  /** Intake, evidence, round1, round2, verdict, ratification, feedback. */
+  state: Record<string, unknown>
+  /** When the server last saved anything to it (an answer, a failure, the owner's call), in Unix seconds; 0 if unknown. */
+  updatedAt: number
+}
+
+/** A saved decision, as the server holds it now. No model runs. */
+export async function getSession(user: string, sessionId: string, signal?: AbortSignal): Promise<SavedSession> {
   const response = await fetch(`${sessionsUrl(user)}/${encodeURIComponent(sessionId)}`, { signal }).then(expectOk)
   const session: unknown = await response.json()
-  return isObject(session) && isObject(session.state) ? session.state : {}
+  if (!isObject(session)) return { state: {}, updatedAt: 0 }
+  return {
+    state: isObject(session.state) ? session.state : {},
+    updatedAt: typeof session.lastUpdateTime === 'number' ? session.lastUpdateTime : 0,
+  }
 }
 
 /** This owner's decisions, newest first. Summaries are written by backend/guard.py, so their shape is ours. */

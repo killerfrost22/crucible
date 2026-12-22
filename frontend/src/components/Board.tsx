@@ -275,13 +275,13 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                       </p>
                     )}
                   </div>
-                ) : saved ? (
+                ) : saved && transport !== 'streaming' ? (
                   <span className="replay__badge replay__badge--saved" title="Reopened from what was saved. Nothing reruns.">
                     Saved
                   </span>
                 ) : (
                   <span className="replay__badge replay__badge--live" data-live={transport !== 'done' || undefined}>
-                    {transport === 'done' ? 'Session ended' : 'Live'}
+                    {transport === 'done' ? 'Session ended' : saved ? 'Checking' : 'Live'}
                   </span>
                 )}
                 <ThemeToggle />
@@ -454,7 +454,9 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                   <p className="chair-wait__body">
                     {saved && stopped
                       ? 'This meeting stopped before the Chairman spoke. Everything the board finished is above.'
-                      : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
+                      : saved && transport === 'streaming'
+                        ? 'This meeting hadn’t finished when the page opened. If the board is still meeting, its answers appear here as they are saved.'
+                        : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
                   </p>
                   {saved && stopped && intake && onAskAgain && (
                     <div className="chair-wait__actions">

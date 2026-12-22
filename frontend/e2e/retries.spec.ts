@@ -32,17 +32,21 @@ async function serve(page: Page, name: string, events: Event[]) {
 test('a failed call that is being retried does not end the meeting', async ({ page }) => {
   const events = recorded('dental-ai-receptionist')
   const start = events[0].timestamp!
-  // The Researcher's first call fails at once; the rest of the meeting, its retry included, comes an hour later.
+  // After the question, the Researcher's first call fails at once; the rest of the meeting, its retry included, comes
+  // an hour later.
   const retried = [
+    events[0],
     failure('researcher', 'ServiceUnavailableError', 'litellm.ServiceUnavailableError: 503', start),
-    ...events.map((e) => ({ ...e, timestamp: e.timestamp! + 3600 })),
+    ...events.slice(1).map((e) => ({ ...e, timestamp: e.timestamp! + 3600 })),
   ]
   await serve(page, 'test-retry', retried)
+  await page.clock.install()
   await page.goto('/?replay=test-retry')
 
   const skip = page.getByRole('button', { name: /^Skip( to end)?$/ })
   await expect(skip).toBeEnabled()
-  // The failure has been played: the meeting is still waiting on the board, not stopped.
+  // A second on, the failure has been played: the meeting is still waiting on the board, not stopped.
+  await page.clock.runFor(1_000)
   await expect(page.locator('.chair-wait__title')).toHaveText('The Chairman speaks last.')
   await expect(page.locator('.notice')).toHaveCount(0)
 

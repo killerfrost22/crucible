@@ -3,6 +3,13 @@ import { expectNoAxeViolations, expectNoClippedText, expectNoOverflow, settle } 
 import { countRequests, expect, test, THEMES, VIEWPORTS } from './fixtures'
 import { REPLAYS } from './replayState'
 
+declare global {
+  interface Window {
+    /** Layout shift summed by the test's PerformanceObserver. */
+    layoutShift: number
+  }
+}
+
 /** axe is the slow check: a phone and a desktop width cover both layouts of the brief. */
 const AXE_WIDTHS = new Set([375, 1440])
 
@@ -79,6 +86,47 @@ test('Skip and Pause wait for the recording to load', async ({ page }) => {
   await expect(pause).toBeEnabled()
   await skip.click()
   await expect(page.locator('.viewbar')).toBeVisible()
+})
+
+// On a phone the question card grows from one line to most of the screen when the recording arrives. Nothing drawn
+// before it may be pushed down the page by that: the visitor would see the page jump.
+test.describe('375px', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('the page does not jump when the recording arrives', async ({ page }) => {
+    let release = () => {}
+    const arrived = new Promise<void>((resolve) => (release = resolve))
+    await page.route('**/replays/dental-ai-receptionist.sse', async (route) => {
+      await arrived
+      await route.continue()
+    })
+    await page.addInitScript(() => {
+      window.layoutShift = 0
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if ('value' in entry && typeof entry.value === 'number' && !('hadRecentInput' in entry && entry.hadRecentInput)) {
+            window.layoutShift += entry.value
+          }
+        }
+      }).observe({ type: 'layout-shift', buffered: true })
+    })
+    await page.goto('/?replay=dental-ai-receptionist')
+    await expect(page.locator('.question__pending')).toBeVisible()
+
+    release()
+    await expect(page.locator('#question-title')).toBeVisible()
+    await expect(page.locator('.board__forge')).toBeVisible()
+    // A shift is reported after the frame that made it.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect(await page.evaluate(() => window.layoutShift)).toBeLessThan(0.01)
+  })
+})
+
+test('a recording that can’t be loaded doesn’t keep saying it is loading', async ({ page }) => {
+  await page.route('**/replays/dental-ai-receptionist.sse', (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: '' }))
+  await page.goto('/?replay=dental-ai-receptionist')
+  await expect(page.getByRole('alert')).toContainText("That recorded session couldn't be opened.")
+  await expect(page.getByText('Loading your question…')).toHaveCount(0)
 })
 
 test('an unknown recording shows "Recording not found"', async ({ page }) => {

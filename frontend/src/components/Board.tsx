@@ -63,6 +63,9 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
         : null
   // Nothing came back at all (server unreachable, bad recording): show the question and the notice, not five empty seats.
   const empty = stopped && !board.evidence && Object.keys(board.round1).length === 0
+  // A recording or saved decision that hasn't arrived yet: only the question's placeholder shows. The meeting appears
+  // under the question once it is known, so the question card growing doesn't push a half-drawn board down the page.
+  const loading = !board.intake && transport !== 'done'
   const [activeSeat, setActiveSeat] = useState<SeatId | null>(null)
   const [researchOpen, setResearchOpen] = useState(true)
   const [debateOpen, setDebateOpen] = useState(true)
@@ -308,7 +311,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                 {new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
               </p>
             )}
-            <QuestionCard intake={board.intake} />
+            <QuestionCard intake={board.intake} stopped={transport === 'done'} />
 
             {verdict && (
               <>
@@ -355,7 +358,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
               </>
             )}
 
-            {!empty && (
+            {!empty && !loading && (
               <>
                 <aside className="board__forge" aria-label="Meeting progress at a glance">
                   <Crucible
@@ -415,64 +418,66 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
               </>
             )}
 
-            <section className="board__outcome" aria-labelledby="outcome-label">
-              <h2 className="section-label" id="outcome-label">
-                {empty ? 'The meeting' : 'The verdict'}
-              </h2>
-              {board.verdict ? (
-                <>
-                  <VerdictCard verdict={board.verdict} location={intake?.profile.location} />
-                  {/* The call lives in the brief, after every prerequisite; this link switches views on the way. */}
-                  <a className="board__to-call" href="#your-call">
-                    {run.ratification ? 'See your call in the decision brief' : 'Make your call in the decision brief'}
-                    <span aria-hidden="true">→</span>
-                  </a>
-                </>
-              ) : error ? (
-                <ErrorNotice
-                  error={error}
-                  kept={!empty}
-                  onRetry={onRetry}
-                  onEdit={onEdit && intake ? () => onEdit(intake) : undefined}
-                  onReplay={() => onReplay(otherReplay?.name ?? REPLAYS[0].name)}
-                />
-              ) : (
-                <div className="chair-wait" data-active={(board.phase === 'chairman' && !stopped) || undefined} aria-busy={board.phase === 'chairman'}>
-                  <svg className="chair-wait__mold" viewBox="0 0 120 40" aria-hidden="true" focusable="false">
-                    <path d="M2 4H118L110 36H10Z" />
-                  </svg>
-                  <p className="chair-wait__title">
-                    {stopped ? 'No recommendation in this session.' : board.phase === 'chairman' ? 'The Chairman is weighing the debate' : 'The Chairman speaks last.'}
-                    {board.phase === 'chairman' && !stopped && (
-                      <span className="dots" aria-hidden="true">
-                        <span />
-                        <span />
-                        <span />
-                      </span>
-                    )}
-                  </p>
-                  <p className="chair-wait__body">
-                    {saved && stopped
-                      ? 'This meeting stopped before the Chairman spoke. Everything the board finished is above.'
-                      : saved && transport === 'streaming'
-                        ? 'This meeting hadn’t finished when the page opened. If the board is still meeting, its answers appear here as they are saved.'
-                        : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
-                  </p>
-                  {saved && stopped && intake && onAskAgain && (
-                    <div className="chair-wait__actions">
-                      <button type="button" className="btn btn--primary" onClick={() => onAskAgain(intake)}>
-                        Convene a new meeting on this question
-                      </button>
-                      {onEdit && (
-                        <button type="button" className="btn btn--quiet" onClick={() => onEdit(intake)}>
-                          Edit the question first
-                        </button>
+            {!loading && (
+              <section className="board__outcome" aria-labelledby="outcome-label">
+                <h2 className="section-label" id="outcome-label">
+                  {empty ? 'The meeting' : 'The verdict'}
+                </h2>
+                {board.verdict ? (
+                  <>
+                    <VerdictCard verdict={board.verdict} location={intake?.profile.location} />
+                    {/* The call lives in the brief, after every prerequisite; this link switches views on the way. */}
+                    <a className="board__to-call" href="#your-call">
+                      {run.ratification ? 'See your call in the decision brief' : 'Make your call in the decision brief'}
+                      <span aria-hidden="true">→</span>
+                    </a>
+                  </>
+                ) : error ? (
+                  <ErrorNotice
+                    error={error}
+                    kept={!empty}
+                    onRetry={onRetry}
+                    onEdit={onEdit && intake ? () => onEdit(intake) : undefined}
+                    onReplay={() => onReplay(otherReplay?.name ?? REPLAYS[0].name)}
+                  />
+                ) : (
+                  <div className="chair-wait" data-active={(board.phase === 'chairman' && !stopped) || undefined} aria-busy={board.phase === 'chairman'}>
+                    <svg className="chair-wait__mold" viewBox="0 0 120 40" aria-hidden="true" focusable="false">
+                      <path d="M2 4H118L110 36H10Z" />
+                    </svg>
+                    <p className="chair-wait__title">
+                      {stopped ? 'No recommendation in this session.' : board.phase === 'chairman' ? 'The Chairman is weighing the debate' : 'The Chairman speaks last.'}
+                      {board.phase === 'chairman' && !stopped && (
+                        <span className="dots" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </span>
                       )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
+                    </p>
+                    <p className="chair-wait__body">
+                      {saved && stopped
+                        ? 'This meeting stopped before the Chairman spoke. Everything the board finished is above.'
+                        : saved && transport === 'streaming'
+                          ? 'This meeting hadn’t finished when the page opened. If the board is still meeting, its answers appear here as they are saved.'
+                          : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
+                    </p>
+                    {saved && stopped && intake && onAskAgain && (
+                      <div className="chair-wait__actions">
+                        <button type="button" className="btn btn--primary" onClick={() => onAskAgain(intake)}>
+                          Convene a new meeting on this question
+                        </button>
+                        {onEdit && (
+                          <button type="button" className="btn btn--quiet" onClick={() => onEdit(intake)}>
+                            Edit the question first
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
 
             {run.stored && transport === 'done' && verdict && <Feedback feedback={run.feedback} onSubmit={run.submitFeedback} />}
             {run.stored && transport === 'done' && <DeleteDecision onDelete={run.remove} onDeleted={onNew} />}

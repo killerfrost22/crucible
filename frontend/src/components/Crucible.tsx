@@ -114,16 +114,27 @@ export function Crucible(props: CrucibleProps) {
   const ids = useId().replace(/:/g, '')
   const reduce = useReducedMotion() ?? false
 
+  // A reopened decision mounts already decided: it shows the settled melt for a frame first, so the pour still plays
+  // instead of the crucible appearing mid-pour.
+  const [entered, setEntered] = useState(decision === null)
+  useEffect(() => {
+    if (entered) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setEntered(true))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [entered])
+
   // The pour plays once, then the ingot cools in the mold.
   const [poured, setPoured] = useState(false)
   useEffect(() => {
-    if (!decision) return
+    if (!decision || !entered) return
     const timer = window.setTimeout(() => setPoured(true), reduce ? 0 : 1700)
     return () => window.clearTimeout(timer)
-  }, [decision, reduce])
+  }, [decision, entered, reduce])
 
   const cooled = !decision && (Boolean(error) || stopped)
-  const stage = stageOf({ phase, decision, poured, cooled, hasIntake })
+  const stage = entered ? stageOf({ phase, decision, poured, cooled, hasIntake }) : 'settle'
   const opened = SEATS.filter((s) => round1[s.id]).length
   const answered = SEATS.filter((s) => round2[s.id]).length
   const level = stage === 'pour' || stage === 'cast' ? 0 : opened

@@ -2,7 +2,8 @@
 // posts to /run_sse).
 import { randomUUID } from 'node:crypto'
 import { expectNoOverflow } from './checks'
-import { expect, OWNER, test } from './fixtures'
+import type { Page } from '@playwright/test'
+import { expect, OWNER, test, type ApiMock } from './fixtures'
 import { finalState } from './replayState'
 
 test('an unknown decision shows "Decision not found"', async ({ page, api }) => {
@@ -68,13 +69,136 @@ test.describe('a meeting reopened before the Chairman spoke', () => {
     await page.goto(`/?decision=${id}`)
     await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
 
-    await page.clock.fastForward(150_000)
-    await expect(page.locator('.chair-wait__body')).toContainText('This meeting stopped before the Chairman spoke.')
-    await expect(page.getByRole('button', { name: 'Convene a new meeting on this question' })).toBeVisible()
-    await expect(page.locator('.replay__badge--saved')).toBeVisible()
+    await page.clock.fastForward(260_000)
+    await expectStopped(page)
     // It stops fetching too.
     const fetched = api.requests.length
     await page.clock.fastForward(10_000)
     expect(api.requests).toHaveLength(fetched)
   })
+
+  // The backend retries a failed model call once (agent.py): a node's second failure, or one it never retries, ends it.
+  for (const [what, failures] of [
+    ['the Chairman failed twice', [failure('chairman', 'ValidationError'), failure('chairman', 'ValidationError')]],
+    ['a call timed out', [failure('chairman', 'ModelCallTimedOut')]],
+    ['the meeting ran out of time', [{ ...failure('chairman', 'NodeTimeoutError'), nodeInfo: { path: 'crucible@1' } }]],
+  ] as const) {
+    test(`says it stopped at once when ${what}`, async ({ page, api }) => {
+      const id = randomUUID()
+      api.sessions.set(id, unfinished)
+      api.savedAt.set(id, NOW / 1000 - 5)
+      api.events.set(id, [...failures])
+      await page.goto(`/?decision=${id}`)
+      await expectStopped(page)
+      await page.clock.fastForward(10_000)
+      expect(api.requests.filter((r) => r.includes(`/sessions/${id}`))).toHaveLength(1)
+    })
+  }
+
+  test('keeps following a meeting whose first failure is being retried', async ({ page, api }) => {
+    const id = randomUUID()
+    api.sessions.set(id, unfinished)
+    api.savedAt.set(id, NOW / 1000 - 5)
+    api.events.set(id, [failure('chairman', 'ValidationError')])
+    await page.goto(`/?decision=${id}`)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+  })
+
+  test('says it stopped at once when the board never started', async ({ page, api }) => {
+    const id = randomUUID()
+    // The run was refused (busy, rate-limited) before its first step: the session holds nothing.
+    api.sessions.set(id, {})
+    api.savedAt.set(id, NOW / 1000 - 2)
+    await page.goto(`/?decision=${id}`)
+    await expect(page.locator('main#board-main')).toHaveAttribute('data-empty', 'true')
+    await expect(page.locator('.replay__badge--saved')).toBeVisible()
+    await page.clock.fastForward(10_000)
+    expect(api.requests.filter((r) => r.includes(`/sessions/${id}`))).toHaveLength(1)
+  })
+
+  test('a device that slept or went offline keeps following the meeting', async ({ page, api }) => {
+    const id = randomUUID()
+    api.sessions.set(id, unfinished)
+    api.savedAt.set(id, NOW / 1000 - 20)
+    await page.goto(`/?decision=${id}`)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+
+    // Ten minutes asleep, and the first fetch after waking fails.
+    api.offline = true
+    await fetchAfter(page, api, 600_000)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+
+    // Meanwhile the board finished.
+    api.offline = false
+    api.sessions.set(id, finalState('dental-ai-receptionist'))
+    api.savedAt.set(id, NOW / 1000 + 300)
+    await page.clock.fastForward(5_000)
+    await expect(page.locator('.viewbar')).toBeVisible()
+  })
+
+  test('says it can’t reach the server after a long outage', async ({ page, api }) => {
+    const id = randomUUID()
+    api.sessions.set(id, unfinished)
+    api.savedAt.set(id, NOW / 1000 - 20)
+    await page.goto(`/?decision=${id}`)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+
+    api.offline = true
+    for (let i = 0; i < 29; i++) await fetchAfter(page, api, 5_000)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+    await fetchAfter(page, api, 5_000)
+    await expect(page.locator('.notice__title')).toHaveText("We can't reach the board right now.")
+    await expect(page.getByRole('button', { name: 'Convene a new meeting on this question' })).toHaveCount(0)
+  })
+
+  test('shows "Decision not found" once it is deleted', async ({ page, api }) => {
+    const id = randomUUID()
+    api.sessions.set(id, unfinished)
+    api.savedAt.set(id, NOW / 1000 - 20)
+    await page.goto(`/?decision=${id}`)
+    await expect(page.locator('.replay__badge--live')).toHaveText('Checking')
+    api.sessions.delete(id)
+    await page.clock.fastForward(5_000)
+    await expect(page.getByText('Decision not found')).toBeVisible()
+  })
+
+  test('the home page doesn’t call a meeting that may still be running "Stopped"', async ({ page, api }) => {
+    const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString().replace(/\.\d+Z$/, 'Z')
+    const summary = { headline: null, signed: null, decision: null, finished: false }
+    api.decisions = [
+      { ...summary, id: randomUUID(), updated_at: at(30), question: 'Running?' },
+      { ...summary, id: randomUUID(), updated_at: at(3600), question: 'Long gone?' },
+    ]
+    await page.goto('/')
+    const items = page.locator('.hm-mine__item')
+    await expect(items.nth(0)).toContainText('Unfinished')
+    await expect(items.nth(0)).toContainText('May still be meeting')
+    await expect(items.nth(1)).toContainText('Stopped')
+    await expect(items.nth(1)).toContainText('No recommendation')
+  })
 })
+
+function failure(node: string, errorCode: string): Record<string, unknown> {
+  return { author: node, errorCode, errorMessage: `${errorCode} in ${node}`, nodeInfo: { path: `crucible@1/${node}@1` } }
+}
+
+async function expectStopped(page: Page) {
+  await expect(page.locator('.chair-wait__body')).toContainText('This meeting stopped before the Chairman spoke.')
+  await expect(page.getByRole('button', { name: 'Convene a new meeting on this question' })).toBeVisible()
+  await expect(page.locator('.replay__badge--saved')).toBeVisible()
+}
+
+/**
+ * Moves the page's clock on by `ms`, then a second at a time until the next session fetch goes out: after a failed
+ * fetch, the page arms its next wait a moment later, in real time.
+ */
+async function fetchAfter(page: Page, api: ApiMock, ms: number) {
+  const before = api.requests.length
+  await page.clock.fastForward(ms)
+  await expect
+    .poll(async () => {
+      if (api.requests.length === before) await page.clock.fastForward(1_000)
+      return api.requests.length
+    })
+    .toBeGreaterThan(before)
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { DECISION_COPY } from '../lib/decisionCopy'
-import { existingUserId, listDecisions } from '../lib/api'
+import { existingUserId, listDecisions, MEETING_QUIET_LIMIT_MS } from '../lib/api'
 import { navigateOnClick } from '../lib/nav'
 import type { DecisionSummary } from '../types'
 
@@ -38,15 +38,25 @@ export function Decisions() {
         <ul className="hm-mine__list">
           {shown.map((d) => {
             const href = `/?decision=${encodeURIComponent(d.id)}`
+            // Without a verdict and saved to lately, it may still be meeting; opening it finds out.
+            const unfinished = !d.finished && Date.now() - Date.parse(d.updated_at) < MEETING_QUIET_LIMIT_MS
             return (
               <li key={d.id}>
                 <a className="hm-mine__item" href={href} onClick={navigateOnClick(href)} data-decision={d.decision ?? undefined}>
-                  <span className="hm-mine__stamp">{d.decision ? DECISION_COPY[d.decision].stamp : 'Stopped'}</span>
+                  <span className="hm-mine__stamp">{d.decision ? DECISION_COPY[d.decision].stamp : unfinished ? 'Unfinished' : 'Stopped'}</span>
                   <span className="hm-mine__q">{d.question}</span>
                   <span className="hm-mine__meta">
                     {WHEN.format(new Date(d.updated_at))}
                     {' · '}
-                    {d.signed === 'accept' ? 'You accepted' : d.signed === 'override' ? 'You overrode it' : d.finished ? 'Not signed yet' : 'No recommendation'}
+                    {d.signed === 'accept'
+                      ? 'You accepted'
+                      : d.signed === 'override'
+                        ? 'You overrode it'
+                        : d.finished
+                          ? 'Not signed yet'
+                          : unfinished
+                            ? 'May still be meeting'
+                            : 'No recommendation'}
                   </span>
                 </a>
               </li>

@@ -55,7 +55,8 @@ def main() -> None:
         "newMessage": {"role": "user", "parts": [{"text": json.dumps(intake)}]},
     })
 
-    started, lines, failed = time.monotonic(), [], False
+    # A failed model call is retried once (agent.py): an error in the stream doesn't fail the run, a missing verdict does.
+    started, lines, verdict = time.monotonic(), [], False
     with urllib.request.urlopen(run, timeout=600) as stream:
         for raw in stream:
             line = raw.decode("utf-8").rstrip("\n")
@@ -64,12 +65,12 @@ def main() -> None:
                 event = json.loads(line[5:])
                 node = (event.get("nodeInfo") or {}).get("path", "").split("/")[-1].split("@")[0]
                 error = event.get("errorMessage") or event.get("error")
-                failed = failed or bool(error)
+                verdict = verdict or (node == "chairman" and isinstance(event.get("output"), dict))
                 print(f"{time.monotonic() - started:6.1f}s {node or 'error'}"
                       + (f"  ERROR {str(error).strip()[:160]}" if error else ""), flush=True)
 
     REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
-    out = REPLAYS_DIR / f"{name}{'-error' if failed else ''}.sse"
+    out = REPLAYS_DIR / f"{name}{'' if verdict else '-error'}.sse"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Saved {out}")
 

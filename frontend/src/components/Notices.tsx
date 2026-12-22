@@ -19,6 +19,8 @@ export function ErrorNotice({ error, kept, onRetry, onEdit, onReplay }: ErrorNot
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ref.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
   }, [])
+  // With the board unavailable, asking again fails the same way until Crucible itself is fixed.
+  const retry = error.kind === 'unavailable' ? undefined : onRetry
   return (
     <motion.section
       ref={ref}
@@ -39,16 +41,16 @@ export function ErrorNotice({ error, kept, onRetry, onEdit, onReplay }: ErrorNot
         {kept && ' Everything the board finished is still on this page.'}
       </p>
       <div className="notice__actions">
-        {error.kind !== 'quota' && onRetry && (
-          <button type="button" className="btn btn--primary" onClick={onRetry}>
+        {error.kind !== 'quota' && retry && (
+          <button type="button" className="btn btn--primary" onClick={retry}>
             Try again
           </button>
         )}
-        <button type="button" className={error.kind === 'quota' || !onRetry ? 'btn btn--primary' : 'btn btn--secondary'} onClick={onReplay}>
+        <button type="button" className={error.kind === 'quota' || !retry ? 'btn btn--primary' : 'btn btn--secondary'} onClick={onReplay}>
           Watch a recorded session
         </button>
-        {error.kind === 'quota' && onRetry && (
-          <button type="button" className="btn btn--secondary" onClick={onRetry}>
+        {error.kind === 'quota' && retry && (
+          <button type="button" className="btn btn--secondary" onClick={retry}>
             Try again
           </button>
         )}

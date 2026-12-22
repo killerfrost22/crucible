@@ -227,7 +227,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                       type="button"
                       className="replay__skip replay__pause"
                       onClick={run.togglePause}
-                      disabled={transport === 'done'}
+                      disabled={transport !== 'streaming'}
                       aria-pressed={run.paused}
                       aria-label={run.paused ? 'Resume the recording' : 'Pause the recording'}
                       title={run.paused ? 'Resume' : 'Pause'}
@@ -257,7 +257,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                     >
                       {run.speed}×
                     </button>
-                    <button type="button" className="replay__skip" onClick={run.skipToEnd} disabled={transport === 'done'}>
+                    <button type="button" className="replay__skip" onClick={run.skipToEnd} disabled={transport !== 'streaming'}>
                       Skip<span className="frame__long"> to end</span>
                     </button>
                     {recording && (

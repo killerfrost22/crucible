@@ -58,6 +58,29 @@ for (const viewport of VIEWPORTS) {
   }
 }
 
+// Before the recording arrives there is nothing to skip or pause: the buttons would do nothing.
+test('Skip and Pause wait for the recording to load', async ({ page }) => {
+  let release = () => {}
+  const arrived = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/replays/dental-ai-receptionist.sse', async (route) => {
+    await arrived
+    await route.continue()
+  })
+  await page.goto('/?replay=dental-ai-receptionist')
+
+  const skip = page.getByRole('button', { name: /^Skip( to end)?$/ })
+  const pause = page.getByRole('button', { name: 'Pause the recording' })
+  await expect(page.locator('.replay')).toBeVisible()
+  await expect(skip).toBeDisabled()
+  await expect(pause).toBeDisabled()
+
+  release()
+  await expect(skip).toBeEnabled()
+  await expect(pause).toBeEnabled()
+  await skip.click()
+  await expect(page.locator('.viewbar')).toBeVisible()
+})
+
 test('an unknown recording shows "Recording not found"', async ({ page }) => {
   await page.goto('/?replay=nope')
   await expect(page.getByText('Recording not found')).toBeVisible()

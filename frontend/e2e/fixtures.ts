@@ -12,6 +12,14 @@ export type Theme = 'dark' | 'light'
 export interface ApiMock {
   /** Saved decisions the API knows, by session id: GET .../sessions/<id> answers with this state; others are 404. */
   sessions: Map<string, Record<string, unknown>>
+  /** When each session was last saved to, in Unix seconds (the session's `lastUpdateTime`); default Nov 2026. */
+  savedAt: Map<string, number>
+  /** Each session's saved events (only failures matter to the page); default none. */
+  events: Map<string, Record<string, unknown>[]>
+  /** While true, every GET of a session fails as if the network were down. */
+  offline: boolean
+  /** What GET .../decisions lists. */
+  decisions: Record<string, unknown>[]
   /** Every request to the API, as "METHOD path". */
   requests: string[]
   /** Every request to /run_sse. Must stay empty. */
@@ -44,11 +52,14 @@ async function answer(route: Route, api: ApiMock) {
     return route.fulfill({ status: 204, headers: CORS })
   }
   const user = `/apps/crucible/users/${OWNER}`
-  if (method === 'GET' && path === `${user}/decisions`) return json(route, 200, { decisions: [] })
+  if (method === 'GET' && path === `${user}/decisions`) return json(route, 200, { decisions: api.decisions })
   const session = method === 'GET' && path.startsWith(`${user}/sessions/`) ? decodeURIComponent(path.slice(user.length + 10)) : null
+  if (session !== null && api.offline) return route.abort('internetdisconnected')
   const state = session === null ? undefined : api.sessions.get(session)
   if (session !== null && state) {
-    return json(route, 200, { id: session, appName: 'crucible', userId: OWNER, state, events: [], lastUpdateTime: 1_794_312_000 })
+    const lastUpdateTime = api.savedAt.get(session) ?? 1_794_312_000
+    const events = api.events.get(session) ?? []
+    return json(route, 200, { id: session, appName: 'crucible', userId: OWNER, state, events, lastUpdateTime })
   }
   return json(route, 404, { code: 'CRUCIBLE_NOT_FOUND', detail: 'Not found.' })
 }
@@ -57,7 +68,16 @@ export const test = base.extend<{ theme: Theme; api: ApiMock }>({
   theme: ['dark', { option: true }],
   api: [
     async ({ page, theme }, use) => {
-      const api: ApiMock = { sessions: new Map(), requests: [], runSse: [], clientErrors: [] }
+      const api: ApiMock = {
+        sessions: new Map(),
+        savedAt: new Map(),
+        events: new Map(),
+        offline: false,
+        decisions: [],
+        requests: [],
+        runSse: [],
+        clientErrors: [],
+      }
       const pageErrors: string[] = []
       page.on('pageerror', (error) => pageErrors.push(String(error)))
       await page.addInitScript(

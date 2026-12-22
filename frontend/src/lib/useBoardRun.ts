@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { AdkEvent, Feedback, Intake, Ratification } from '../types'
-import { ApiError, createSession, deleteDecision, existingUserId, getSessionState, ratify, runBoard, saveFeedback, userId } from './api'
-import { boardFromState, initialBoard, reduceBoard, type BoardState } from './board'
+import {
+  ApiError,
+  createSession,
+  deleteDecision,
+  existingUserId,
+  getSession,
+  MEETING_QUIET_LIMIT_MS,
+  ratify,
+  runBoard,
+  saveFeedback,
+  userId,
+  type SavedSession,
+} from './api'
+import { boardFromState, initialBoard, nodeName, reduceBoard, type BoardState } from './board'
 import { isObject } from './validate'
 import { CLIENT_DECISION_MISSING, CLIENT_INCOMPLETE, CLIENT_NETWORK, CLIENT_REPLAY, CLIENT_REPLAY_MISSING } from './errors'
 import { loadReplay, ReplayMissingError, ReplayPlayer } from './replay'
@@ -35,6 +47,46 @@ export interface BoardRun {
   /** Saves it; rejects with a sentence for the owner. */
   submitFeedback: (useful: boolean, note: string) => Promise<void>
 }
+
+/** How often a reopened, still-running meeting is fetched again. */
+const WATCH_EVERY_MS = 4_000
+/** Failed fetches in a row (about two minutes) before the page stops following a meeting and says it can't reach it. */
+const MAX_FAILED_FETCHES = 30
+/** Model nodes retry a failed call once (RETRY_ONCE in backend/agents/crucible/agent.py), except after these. */
+const NOT_RETRIED: Record<string, true> = { NodeTimeoutError: true, ModelCallTimedOut: true, ModelCallRefused: true, AnswerWithheld: true }
+const MODEL_NODE = /^(researcher|chairman|.+_r[12])$/
+
+/**
+ * Leaving the page doesn't always stop a meeting on the server, so a reopened decision without a verdict may still be
+ * running. True when what the server saved shows it can't go on: it never started (the run was refused before the
+ * first step), or a failure ended it. That is any failure outside a model node (a step of the workflow, or the
+ * meeting's own time limit), one a model node doesn't retry, or a model node's second.
+ */
+function meetingOver({ state, events }: SavedSession): boolean {
+  if (!isObject(state.intake)) return true
+  const failed = new Set<string>()
+  for (const event of events) {
+    if (!event.errorCode && !event.errorMessage) continue
+    const node = nodeName(event) ?? ''
+    if (!MODEL_NODE.test(node) || Object.hasOwn(NOT_RETRIED, event.errorCode ?? '') || failed.has(node)) return true
+    failed.add(node)
+  }
+  return false
+}
+
+// Executor form, not Promise.withResolvers: the site still supports Safari releases before 17.4.
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
 
 function transportError(error: unknown): AdkEvent {
   if (error instanceof ApiError) return { errorCode: error.code ?? `HTTP_${error.status}`, errorMessage: error.detail ?? error.message }
@@ -115,14 +167,50 @@ export function useBoardRun(source: RunSource, onSession?: (id: string) => void)
         setTransport('done')
         return () => abort.abort()
       }
-      getSessionState(user, source.id, signal)
-        .then((state) => {
+      /** Shows what the server holds; true once it holds a verdict. */
+      const show = ({ state }: SavedSession) => {
+        const restored = boardFromState(state)
+        dispatch({ restore: restored })
+        setRatification(savedRatification(state.ratification))
+        setFeedback(savedFeedback(state.feedback))
+        return restored.verdict !== null
+      }
+      getSession(user, source.id, signal)
+        .then(async (saved) => {
           if (signal.aborted) return
           session.current = { user, id: source.id }
           setStored(true)
-          dispatch({ restore: boardFromState(state) })
-          setRatification(savedRatification(state.ratification))
-          setFeedback(savedFeedback(state.feedback))
+          // Unfinished, not ended by a failure, and saved to lately: follow it until the verdict lands, a failure ends
+          // it, or it goes quiet. Quiet is judged on this browser's clock from the second fetch on, and only by a fetch
+          // that worked: a device that slept or lost its connection never mistakes the gap for silence. A clock running
+          // behind the server's can't stretch the first wait past MEETING_QUIET_LIMIT_MS.
+          let seen = saved.updatedAt
+          let changedAt = Math.min(Date.now(), seen * 1000)
+          if (!show(saved) && !meetingOver(saved) && Date.now() - changedAt < MEETING_QUIET_LIMIT_MS) {
+            setTransport('streaming')
+            for (let failed = 0; ; ) {
+              await sleep(WATCH_EVERY_MS, signal)
+              let next: SavedSession
+              try {
+                next = await getSession(user, source.id, signal)
+              } catch (error) {
+                if (signal.aborted) return
+                // Deleted meanwhile (in another tab, say).
+                if (error instanceof ApiError && error.status === 404) dispatch(missing)
+                // A long outage: say so, rather than guessing how the meeting went.
+                else if (++failed >= MAX_FAILED_FETCHES) dispatch(transportError(error))
+                else continue
+                break
+              }
+              if (signal.aborted) return
+              failed = 0
+              if (next.updatedAt !== seen) {
+                seen = next.updatedAt
+                changedAt = Date.now()
+                if (show(next) || meetingOver(next)) break
+              } else if (Date.now() - changedAt >= MEETING_QUIET_LIMIT_MS) break
+            }
+          }
           setTransport('done')
         })
         .catch((error: unknown) => {

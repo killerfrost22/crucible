@@ -2,7 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { DECISION_COPY } from '../lib/decisionCopy'
-import { CLIENT_DECISION_MISSING, CLIENT_INVALID, CLIENT_REPLAY_MISSING, humanizeErrors } from '../lib/errors'
+import { CLIENT_DECISION_MISSING, CLIENT_REPLAY_MISSING, humanizeErrors } from '../lib/errors'
 import { recordingFacts, REPLAYS } from '../lib/replay'
 import { REPLAY_SPEEDS, useBoardRun, type RunSource } from '../lib/useBoardRun'
 import { SEATS } from '../seats'
@@ -51,9 +51,10 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
   const { board, transport } = run
   const replay = source.mode === 'replay'
   const saved = source.mode === 'saved'
-  const error = humanizeErrors(board.errors)
-  // An unreadable answer is left out but doesn't end the meeting; any other error does.
-  const stopped = !board.verdict && (board.errors.some((e) => e.code !== CLIENT_INVALID) || transport === 'done')
+  // The backend retries a failed model call once (agent.py), and an unreadable answer is left out, so an error alone
+  // doesn't end the meeting: it has stopped when the stream ends without a verdict.
+  const stopped = !board.verdict && transport === 'done'
+  const error = stopped ? humanizeErrors(board.errors) : null
   const missing: Missing | null =
     source.mode === 'replay' && board.errors.some((e) => e.code === CLIENT_REPLAY_MISSING)
       ? { kind: 'recording', name: source.name }
@@ -227,7 +228,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                       type="button"
                       className="replay__skip replay__pause"
                       onClick={run.togglePause}
-                      disabled={transport === 'done'}
+                      disabled={transport !== 'streaming'}
                       aria-pressed={run.paused}
                       aria-label={run.paused ? 'Resume the recording' : 'Pause the recording'}
                       title={run.paused ? 'Resume' : 'Pause'}
@@ -257,7 +258,7 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                     >
                       {run.speed}×
                     </button>
-                    <button type="button" className="replay__skip" onClick={run.skipToEnd} disabled={transport === 'done'}>
+                    <button type="button" className="replay__skip" onClick={run.skipToEnd} disabled={transport !== 'streaming'}>
                       Skip<span className="frame__long"> to end</span>
                     </button>
                     {recording && (
@@ -274,13 +275,13 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                       </p>
                     )}
                   </div>
-                ) : saved ? (
+                ) : saved && transport !== 'streaming' ? (
                   <span className="replay__badge replay__badge--saved" title="Reopened from what was saved. Nothing reruns.">
                     Saved
                   </span>
                 ) : (
                   <span className="replay__badge replay__badge--live" data-live={transport !== 'done' || undefined}>
-                    {transport === 'done' ? 'Session ended' : 'Live'}
+                    {transport === 'done' ? 'Session ended' : saved ? 'Checking' : 'Live'}
                   </span>
                 )}
                 <ThemeToggle />
@@ -453,7 +454,9 @@ export function Board({ source, onNew, onEdit, onRetry, onAskAgain, onReplay, on
                   <p className="chair-wait__body">
                     {saved && stopped
                       ? 'This meeting stopped before the Chairman spoke. Everything the board finished is above.'
-                      : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
+                      : saved && transport === 'streaming'
+                        ? 'This meeting hadn’t finished when the page opened. If the board is still meeting, its answers appear here as they are saved.'
+                        : 'After both rounds, the Chairman weighs every argument and recommends: proceed, pilot, defer, or reject.'}
                   </p>
                   {saved && stopped && intake && onAskAgain && (
                     <div className="chair-wait__actions">

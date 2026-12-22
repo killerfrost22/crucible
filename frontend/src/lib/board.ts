@@ -126,6 +126,9 @@ export function reduceBoard(state: BoardState, event: AdkEvent): BoardState {
   const node = nodeName(event)
   const next: BoardState = { ...state }
 
+  // The backend retries a failed model call once (agent.py): an answer after the failure means it recovered.
+  if (node && event.output != null) next.errors = next.errors.filter((e) => e.node !== node)
+
   const delta = event.actions?.stateDelta
   if (isObject(delta)) applyState(next, delta, node)
 

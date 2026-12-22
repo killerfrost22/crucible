@@ -55,11 +55,34 @@ export class ApiError extends Error {
   }
 }
 
-/** A saved decision's session state (intake, evidence, round1, round2, verdict, ratification). No model runs. */
-export async function getSessionState(user: string, sessionId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+/**
+ * A meeting without a verdict that has saved nothing for this long has stopped, even if no saved failure says so (the
+ * server was stopped, say). A session's save time is the time stamped on its last event, and ADK stamps an answer with
+ * the time its call started, so while a node retries (up to 120 + 4.5 + 120 s, CALL_TIMEOUT and RETRY_ONCE in
+ * backend/agents/crucible/agent.py) the save time can be about 245 s old in a meeting that is still running.
+ */
+export const MEETING_QUIET_LIMIT_MS = 260_000
+
+export interface SavedSession {
+  /** Intake, evidence, round1, round2, verdict, ratification, feedback. */
+  state: Record<string, unknown>
+  /** The time stamped on its last saved event (see MEETING_QUIET_LIMIT_MS), in Unix seconds; 0 if unknown. */
+  updatedAt: number
+  /** Every event the meeting saved, failures included. */
+  events: AdkEvent[]
+}
+
+/** A saved decision, as the server holds it now. No model runs. */
+export async function getSession(user: string, sessionId: string, signal?: AbortSignal): Promise<SavedSession> {
   const response = await fetch(`${sessionsUrl(user)}/${encodeURIComponent(sessionId)}`, { signal }).then(expectOk)
   const session: unknown = await response.json()
-  return isObject(session) && isObject(session.state) ? session.state : {}
+  if (!isObject(session)) return { state: {}, updatedAt: 0, events: [] }
+  return {
+    state: isObject(session.state) ? session.state : {},
+    updatedAt: typeof session.lastUpdateTime === 'number' ? session.lastUpdateTime : 0,
+    // ADK's own events, as the live stream sends them; meetingOver (useBoardRun.ts) reads only their failures.
+    events: Array.isArray(session.events) ? (session.events.filter(isObject) as AdkEvent[]) : [],
+  }
 }
 
 /** This owner's decisions, newest first. Summaries are written by backend/guard.py, so their shape is ours. */

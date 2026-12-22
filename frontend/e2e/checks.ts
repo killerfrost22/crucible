@@ -2,9 +2,21 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, type Page } from '@playwright/test'
 
-/** Fonts change every width, so measure only once they are in. */
+/**
+ * Fonts change every width, so measure only once they are in. Under reduced motion, Motion drops movement but keeps
+ * opacity fades: let those end too, or axe reads half-faded text as low contrast. Looping animations (the live dot)
+ * never end, so they are not waited for.
+ */
 export async function settle(page: Page) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  )
 }
 
 /** The page never scrolls sideways. */

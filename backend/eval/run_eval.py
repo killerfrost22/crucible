@@ -150,7 +150,8 @@ async def run_board(intake: dict[str, Any]) -> tuple[dict[str, Any], str | None]
     final = await runner.session_service.get_session(
         app_name="crucible", user_id="eval", session_id=session.id
     )
-    return dict(final.state), error
+    # A failed model call is retried once (agent.py): with a verdict, an error along the way was recovered from.
+    return dict(final.state), None if "verdict" in final.state else error
 
 
 # ── Answers as text ───────────────────────────────────────────────────────────

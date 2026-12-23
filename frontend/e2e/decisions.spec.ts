@@ -6,6 +6,13 @@ import type { Page } from '@playwright/test'
 import { expect, OWNER, test, type ApiMock } from './fixtures'
 import { finalState } from './replayState'
 
+declare global {
+  interface Window {
+    /** Each stage the crucible showed, in order, recorded by the test. */
+    forgeStages: string[]
+  }
+}
+
 test('an unknown decision shows "Decision not found"', async ({ page, api }) => {
   const id = randomUUID()
   await page.goto(`/?decision=${id}`)
@@ -34,6 +41,26 @@ test('a saved decision reopens with its signed call', async ({ page, api }) => {
     expect(new URL(page.url()).search).toBe(`?decision=${id}`)
   }
   expect(api.requests.filter((r) => r.includes(`/sessions/${id}`))).toEqual(Array(2).fill(`GET /apps/crucible/users/${OWNER}/sessions/${id}`))
+})
+
+// The crucible pours the verdict into the mold. A reopened decision arrives already decided; it must still pour, not
+// appear mid-pour with the vessel already tipped.
+test('a reopened decision plays the pour', async ({ page, api }) => {
+  const id = randomUUID()
+  api.sessions.set(id, finalState('dental-ai-receptionist'))
+  await page.addInitScript(() => {
+    const stages: string[] = []
+    window.forgeStages = stages
+    new MutationObserver(() => {
+      const stage = document.querySelector('.forge')?.getAttribute('data-stage')
+      if (stage && stage !== stages.at(-1)) stages.push(stage)
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-stage'] })
+  })
+  await page.goto(`/?decision=${id}`)
+  const stages = () => page.evaluate(() => window.forgeStages)
+  await expect.poll(stages).toContain('cast')
+  const seen = await stages()
+  expect(seen.indexOf('pour'), `stages ${seen.join(' → ')}`).toBeGreaterThan(0)
 })
 
 // Reloading mid-meeting reopens the decision while the server may still be running it (leaving doesn't always stop it).

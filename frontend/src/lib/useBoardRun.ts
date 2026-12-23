@@ -15,7 +15,7 @@ import {
 } from './api'
 import { boardFromState, initialBoard, nodeName, reduceBoard, type BoardState } from './board'
 import { isObject } from './validate'
-import { CLIENT_DECISION_MISSING, CLIENT_INCOMPLETE, CLIENT_NETWORK, CLIENT_REPLAY, CLIENT_REPLAY_MISSING } from './errors'
+import { CLIENT_DECISION_MISSING, CLIENT_INCOMPLETE, CLIENT_NETWORK, CLIENT_REPLAY, CLIENT_REPLAY_MISSING, humanizeErrors } from './errors'
 import { loadReplay, ReplayMissingError, ReplayPlayer } from './replay'
 
 /** `saved` reopens a decision this browser already made, from its stored state: it never runs the board again. */
@@ -168,8 +168,12 @@ export function useBoardRun(source: RunSource, onSession?: (id: string) => void)
         return () => abort.abort()
       }
       /** Shows what the server holds; true once it holds a verdict. */
-      const show = ({ state }: SavedSession) => {
-        const restored = boardFromState(state)
+      const show = ({ state, events }: SavedSession) => {
+        let restored = boardFromState(state)
+        // A failure no new meeting can get past (Crucible's AI key refused) keeps its notice; after any other, the
+        // page offers a new meeting on the same question.
+        const failed = events.filter((e) => e.errorCode || e.errorMessage).reduce(reduceBoard, restored)
+        if (humanizeErrors(failed.errors)?.kind === 'unavailable') restored = failed
         dispatch({ restore: restored })
         setRatification(savedRatification(state.ratification))
         setFeedback(savedFeedback(state.feedback))

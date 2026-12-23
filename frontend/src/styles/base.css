@@ -8,6 +8,9 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-padding-top: calc(var(--frame-h) + var(--space-5));
+  /* Classic (non-overlay) scrollbars: the page keeps its width when it grows past the window, as a meeting does once
+     its question arrives, so the header doesn't jump sideways. */
+  scrollbar-gutter: stable;
 }
 
 html.fonts-pending body {

@@ -13,7 +13,8 @@ export const CLIENT_REPLAY_MISSING = 'CLIENT_REPLAY_MISSING'
 /** `?decision=<id>` that this browser doesn't own (or that no longer exists): Board shows the not-found page. */
 export const CLIENT_DECISION_MISSING = 'CLIENT_DECISION_MISSING'
 
-export type ErrorKind = 'quota' | 'network' | 'incomplete' | 'failed'
+/** `unavailable`: the board can't run for anyone until whoever runs Crucible fixes it, so asking again won't help. */
+export type ErrorKind = 'quota' | 'unavailable' | 'network' | 'incomplete' | 'failed'
 
 export interface HumanError {
   kind: ErrorKind
@@ -51,7 +52,19 @@ export function humanizeErrors(errors: BoardError[]): HumanError | null {
   const refusal = errors.find((e) => e.code && Object.hasOwn(GUARD, e.code))
   if (refusal?.code) return { ...GUARD[refusal.code], body: refusal.message, detail }
 
-  const credit = errors.find((e) => /\b402\b|insufficient.?credits?/i.test(`${e.code} ${e.message}`))
+  // Crucible's own key is refused or missing: LiteLLM's 401 (expired, revoked, wrong), Gemini's API_KEY_INVALID or
+  // API_KEY_SERVICE_BLOCKED, a Gemini key reported as leaked, or no Gemini key set at all.
+  if (errors.some((e) => /AuthenticationError|API_KEY_|reported as leaked|No API key was provided/.test(`${e.code} ${e.message}`))) {
+    return {
+      kind: 'unavailable',
+      title: 'Crucible’s AI key isn’t working.',
+      body: 'The AI service behind Crucible won’t accept the key the board uses: it has expired, been switched off, or isn’t set. Asking again won’t help until the people who run Crucible fix the key. You can still watch a recorded session to see a full debate.',
+      detail,
+    }
+  }
+
+  // Out of credit, or past the spending cap set on OpenRouter's key (a 403 "Key limit exceeded").
+  const credit = errors.find((e) => /\b402\b|insufficient.?credits?|(?:key|budget) limit exceeded/i.test(`${e.code} ${e.message}`))
   if (credit) {
     return {
       kind: 'quota',

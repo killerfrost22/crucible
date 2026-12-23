@@ -4,8 +4,10 @@ import { factId, SourceLink, SourceTag, useFacts } from './facts'
 import { FoldToggle } from './Fold'
 import { EASE_OUT } from './motion'
 
-export function QuestionCard({ intake }: { intake: Intake | null }) {
+/** `stopped`: the meeting ended without the question ever arriving; there is nothing left to load. */
+export function QuestionCard({ intake, stopped }: { intake: Intake | null; stopped: boolean }) {
   if (!intake) {
+    if (stopped) return null
     return (
       <div className="question question--pending" aria-busy="true">
         <p className="kicker">Your question</p>

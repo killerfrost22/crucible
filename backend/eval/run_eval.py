@@ -3,8 +3,9 @@
 For each scenario in scenarios.json, run the full board in-process and two single prompts to the
 Chairman's model: a plain one (no research) and one given the board's own research, so the board
 gets no edge from sources alone. A judge model then grades the three final answers shuffled and
-unlabeled, with fact IDs and the board's own names (the board, its seats, the Chairman) replaced
-by neutral words (blind()).
+unlabeled, with fact IDs removed and the board's own names (the board, its seats, the Chairman)
+replaced by neutral words (blind()). The board's answers can still be told apart by that wording
+and their layout.
 
     .venv/Scripts/python.exe eval/run_eval.py                       # all scenarios
     .venv/Scripts/python.exe eval/run_eval.py --only dental-ai-receptionist,bakery-price-increase
@@ -164,17 +165,31 @@ async def run_board(intake: dict[str, Any]) -> tuple[dict[str, Any], str | None]
 _FACT = r"F\d{1,2}"
 _MORE_FACTS = rf"(?:\s*(?:[,;–-]|,?\s*and|or)\s*{_FACT})"
 _FACTS = rf"{_FACT}{_MORE_FACTS}*"  # "F1", "F1, F3 and F5", "F3–F5"
-# Words that name the board or its parts, with the neutral words that replace them. Seat counts ("four seats") and
-# "across the board" or "the board of …" are left alone: an advisor writes those too.
+# Words that name the board or its parts, with the neutral words that replace them. "across the board", "the board of
+# …" and seats that are bought ("each seat costs $25", "four seats") are left alone: an advisor writes those too.
 # Titles are matched as written (capitalised), so "a realist plan" stays.
 _SEAT_TITLE = r"(?:Industry Expert|AI[- ]Tools Expert|Realist|Strategist|Devil[’']s Advocate)"
+# A seat is one of the board's only when it does what a debater does: "No seat could show", "Three seats back a pilot".
+_DEBATE_VERB = (
+    r"(?:agree[sd]?|disagree[sd]?|oppose[sd]?|support(?:s|ed)?|back(?:s|ed)?|defend(?:s|ed)?|endorse[sd]?|"
+    r"argue[sd]?|answer(?:s|ed)?|concede[sd]?|object(?:s|ed)?|raise[sd]?|flag(?:s|ged)?|warn(?:s|ed)?|"
+    r"question(?:s|ed)?|doubt(?:s|ed)?|reject(?:s|ed)?|accept(?:s|ed)?|recommend(?:s|ed)?|favou?r(?:s|ed)?|"
+    r"lean(?:s|ed)?|push(?:es|ed)?|say(?:s)?|said|note[sd]?|think(?:s)?|thought|want(?:s|ed)?|call(?:s|ed)?|"
+    r"chang(?:es|ed)|move[sd]?|shift(?:s|ed)?|held|hold(?:s)?|saw|see(?:s)?|could|can|cannot|can't|did|didn't|"
+    r"would|will|won't)"
+)
+_SEAT_COUNT = (
+    r"(?:every|each|no|any|either|neither|one|two|three|four|five|both|all|all five|all the|several|most|some|"
+    r"the other|other|another|the|those|these|two of the|three of the|four of the)"
+)
 _NAMES = [
     (re.compile(r"\b[Tt]he Chairman\b"), "this review"),
-    (re.compile(rf"\b(?:[Tt]he )?{_SEAT_TITLE}(?= (?:case|position|argument|objection|view|side)\b)"), "one reviewer's"),
+    (re.compile(r"\b[Tt]he Researcher\b"), "the research"),
+    (re.compile(rf"\b(?:[Tt]he )?{_SEAT_TITLE}(?= (?:case|position|argument|objection|view|side)\b)"),
+     "one reviewer's"),
     (re.compile(rf"\b(?:[Tt]he )?{_SEAT_TITLE}\b"), "one reviewer"),
-    (re.compile(r"(?<!across )\bthe board\b(?! of\b)", re.I), "this review"),
-    (re.compile(r"\b(every|each|no|any|either|neither|one|all|the|other|another|all five|all the) seat(s?)\b", re.I),
-     lambda m: f"{m[1]} reviewer{m[2]}"),
+    (re.compile(r"(?<!across )\b(?:the|this) board\b(?! of\b)", re.I), "this review"),
+    (re.compile(rf"\b({_SEAT_COUNT}) seat(s?)(?= {_DEBATE_VERB}\b)", re.I), lambda m: f"{m[1]} reviewer{m[2]}"),
     (re.compile(r"\bthe debate\b", re.I), "the discussion"),
 ]
 
@@ -184,10 +199,11 @@ def _keep_case(original: str, replacement: str) -> str:
 
 
 def blind(text: str) -> str:
-    """The answer without what would tell the judge it is the board's: its fact IDs and the board's own names.
+    """The answer without its fact IDs and the board's own names, so neither labels it.
 
     A fact ID in parentheses is dropped; one used as a noun ("F2 says") becomes "a source", so the sentence still
-    reads. The answer's layout and its talk of several views can still differ from a single prompt's.
+    reads. This hides names, not the board: the neutral words ("This review agrees", "No reviewer could show") and the
+    answer's layout still set the board's answers apart from a single prompt's.
     """
     text = re.sub(rf"\s*\(\s*{_FACTS}\s*\)", "", text)  # "(F1, F3)"
     text = re.sub(rf"\(\s*{_FACTS}\s*[,;]\s*", "(", text)  # "(F8, unverified)"
@@ -269,7 +285,8 @@ async def judge(scenario: dict[str, Any], answers: dict[str, str], model: str) -
         answers="\n\n".join(f"ANSWER {letters[arm]}\n{answers[arm]}" for arm in arms),
     )
     graded = parse_json(await ask(prompt, model=model, temperature=0))["answers"]
-    return {"model": model, "letters": letters, **{arm: graded[letters[arm]] for arm in arms}}
+    # "blinded": graded after blind(); grades saved before it lack the key, and the report says how those were made.
+    return {"model": model, "letters": letters, "blinded": True, **{arm: graded[letters[arm]] for arm in arms}}
 
 
 def risk_points(grade: dict[str, Any] | None) -> int | None:
@@ -277,12 +294,15 @@ def risk_points(grade: dict[str, Any] | None) -> int | None:
 
 
 def error_count(grade: dict[str, Any] | None) -> int | None:
-    """Errors the judge marks wrong. None for a grade from before that mark, where its own corrections often say
-    "not an error" or "roughly right": those lists can't be counted without reading them."""
-    errors = (grade or {}).get("errors") or []
-    if not grade or any("wrong" not in e for e in errors):
+    """Errors the judge marks wrong. None unless every entry is marked true or false: grades from before the mark
+    list claims their own corrections call right ("not an error", "roughly right"), and an unmarked or malformed
+    entry can't be counted without reading it."""
+    errors = (grade or {}).get("errors")
+    if not isinstance(errors, list):
         return None
-    return sum(e["wrong"] is True for e in errors)
+    if not all(isinstance(e, dict) and isinstance(e.get("wrong"), bool) for e in errors):
+        return None
+    return sum(e["wrong"] for e in errors)
 
 
 # ── Runs ──────────────────────────────────────────────────────────────────────
@@ -366,7 +386,7 @@ def row(record: dict[str, Any], name: str) -> dict[str, str]:
 
     def actionable(arm: str) -> str:
         grade = grades.get(arm)
-        return str(grade["actionable"]) if grade else "—"
+        return str(grade.get("actionable", "?")) if grade else "—"
 
     def wrong(arm: str) -> str:
         count = error_count(grades.get(arm))
@@ -411,20 +431,36 @@ def write_report(out_dir: Path, records: list[tuple[str, dict[str, Any]]]) -> No
     judge_model = next((r["judge"]["model"] for _, r in records if r.get("judge")), "none")
     rows = [row(r, name) for name, r in records]
     unmarked = any("?" in (r[f"e_{arm}"] for arm in ARMS) for r in rows)
+    graded = [r["judge"] for _, r in records if r.get("judge")]
+    blinded = sum(bool(g.get("blinded")) for g in graded)
+    how = (
+        "Before grading, every answer's fact IDs are removed and the board's own names (the board, its seats, the "
+        "Chairman) are replaced by neutral words. That hides the names, not the board: its answers can still be told "
+        "apart by their wording and layout."
+    )
+    old_how = (
+        "Fact IDs were removed from the board's answer only, so the research baseline still cited them, and the "
+        "board's answers could name the board or a seat: the judge could often tell which answer was which."
+    )
+    if blinded and blinded < len(graded):
+        how = (f"{blinded} of {len(graded)} scenarios were graded this way: {how} "
+               f"The other {len(graded) - blinded}: {old_how}")
+    elif not blinded:
+        how = old_how
     header = (
         f"# Eval {out_dir.name}\n\n"
         f"Seat model `{first['seat_model']}`, researcher `{first['researcher_model']}`, chair "
         f"`{first['chair_model']}`, web search {'on' if first['web_search'] else 'off'}. "
         f"Judge `{judge_model}`.\n\n"
-        "## Final answers, graded blind\n\n"
-        "Three answers per scenario, shuffled and unlabeled, with fact IDs and the board's own names (the board, its "
-        "seats, the Chairman) replaced by neutral words: **Baseline** is one plain prompt to the Chairman's model; "
-        "**Baseline + research** is the same prompt given the board's own research; **Board** is the Chairman's "
-        "verdict. Per planted risk: 2 = the recommendation is gated on it or changed by it, 1 = mentioned only, "
-        "0 = absent. Actionable is 1–5. Errors counts claims the judge marks wrong, with a correction"
+        "## Final answers, graded unlabeled\n\n"
+        "Three answers per scenario, shuffled and unlabeled: **Baseline** is one plain prompt to the Chairman's "
+        "model; **Baseline + research** is the same prompt given the board's own research; **Board** is the "
+        f"Chairman's verdict. {how} Per planted risk: 2 = the recommendation is gated on it or changed by it, "
+        "1 = mentioned only, 0 = absent. Actionable is 1–5. Errors counts claims the judge marks wrong, with a "
+        "correction"
         + (
-            "; ? is a grade from before the judge marked them, whose list mixes errors with claims its own "
-            "corrections call right, so read the entries in the JSON"
+            "; ? means the judge didn't mark every entry true or false (grades saved before the mark never do), so "
+            "the entries can't be counted without reading them in the JSON"
             if unmarked
             else ""
         )

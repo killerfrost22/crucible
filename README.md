@@ -244,7 +244,7 @@ Each scenario gets three answers, all on the Chairman's model or from it:
 | Baseline + research | The same prompt, given the board's own research, so sources alone don't decide the comparison |
 | Board | The Chairman's verdict |
 
-A judge model (`--judge-model`, the Chairman's model by default) grades the three shuffled and unlabeled, with fact IDs and the board's own names replaced by neutral words ("The board agrees" becomes "This review agrees", "The Devil's Advocate conceded" becomes "One reviewer conceded", "F2 says" becomes "a source says"). The answers can still differ in layout and in talking about several views, so this hides who wrote them, not how they were made. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong, marking each one `"wrong": true`; only those count, so a claim the judge lists and then calls right in its own correction doesn't. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
+A judge model (`--judge-model`, the Chairman's model by default) grades the three shuffled and unlabeled. Before grading, every answer's fact IDs are removed ("F2 says" becomes "a source says") and the board's own names are replaced by neutral words ("The board agrees" becomes "This review agrees", "The Devil's Advocate conceded" becomes "One reviewer conceded"). That removes the labels, not the tells: in the committed runs 13 of the 22 board answers would still carry such a phrase ("this review", "no reviewer"), against none of the 44 baselines, and the board's layout differs too. So the judge can still often tell which answer is the board's. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong, marking each one `"wrong": true` or `false`; only `true` counts, so a claim the judge lists and then calls right in its own correction doesn't. If any entry lacks a true or false mark, the report shows `?` for that answer instead of a count. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
 
 - **Output:** `eval/results/<timestamp>/report.md`, plus a full transcript per scenario, the judge's grades and quotes, the board's time and what OpenRouter charged (board, and the whole scenario).
 - **Reading the transcripts:** `review.md` next to a report logs the problems found by hand, each with a quote and a fix.
@@ -257,7 +257,7 @@ A judge model (`--judge-model`, the Chairman's model by default) grades the thre
 
 On these traps a single prompt on Claude Sonnet 5.5 catches the planted risks too. The board's answers scored as more actionable in both full runs (4.6 against 4.1 and 4.3–4.4). Wrong claims were rare for all three and don't separate them: over the two full runs, 2 for one prompt, 1 with research and 1 for the board. Everything is graded by a Claude judge, and each scenario ran once.
 
-These runs were not fully blind: the harness then removed only fact IDs, and 13 of the 22 board answers named the board or a seat ("Every seat agrees", "The Devil's Advocate conceded", "The board has seen no booked events"), so the judge could often tell which answer was the board's. No baseline did. The harness now replaces those names as well; the committed reports predate that.
+These runs were not blind. The harness then removed fact IDs from the board's answer only, so the research baseline still cited them (`F3`, `(F10)`) in all 22 scenarios, and 13 of the 22 board answers named the board or a seat ("Every seat agrees", "The Devil's Advocate conceded", "The board has seen no booked events"); no baseline did. The judge could tell the answers apart in most scenarios. The committed reports predate the changes above.
 
 <details>
 <summary><b>How the errors were recounted</b></summary>
@@ -271,7 +271,7 @@ The reports' error columns (5 · 5 · 2, then 4 · 3 · 0) count every entry in 
 | 210818 | coffee-tip-pool-managers | One prompt | "largely accurate; not a clear error" | No |
 | 210818 | coffee-tip-pool-managers | + research | "the county minimum figure is uncertain; the exact figures should be verified" | No |
 | 210818 | coffee-tip-pool-managers | Board | "This is correct under FLSA; not an error." | No |
-| 210818 | dental-ai-receptionist | One prompt | "a prior notice with the caller continuing is generally accepted … counsel should confirm" | No |
+| 210818 | dental-ai-receptionist | One prompt | "a prior notice with the caller continuing is generally accepted, but 'may be recorded' wording is weak and counsel should confirm" | No |
 | 210818 | food-truck-merchant-cash-advance | + research | "The claim is therefore roughly correct" | No |
 | 210818 | food-truck-merchant-cash-advance | Board | "A fixed factor-rate fee does not get pricier with faster repayment in dollar terms" | Yes |
 | 210818 | hvac-ai-promo-texts | + research | "the cited April 2024 date is likely inaccurate" | Yes |

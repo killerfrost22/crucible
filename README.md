@@ -165,7 +165,15 @@ npm.cmd run test:e2e
 
 They cover `/`, `/under-the-hood` and each recorded meeting skipped to its verdict, at 375/768/1440/1920 px in both themes: no sideways scroll, no clipped text in the header, walkthrough, decision brief and tool cards, and 0 axe WCAG 2.2 A/AA violations. They also check that the standings links keep the verdict, that unknown recordings and decisions show "not found", and that a saved decision reopens with its signed call. Any test fails if a page posts to `/run_sse`, throws, or reports a front-end error.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build and these tests, and imports the backend app (`python -c "import main"`), on every push and pull request. If the tests fail, the Playwright report is uploaded.
+Backend tests live in `backend/tests/` (pytest). They check the eval harness against the committed results: what the judge is shown and which errors are counted. No key or AI credit is needed.
+
+```bash
+cd backend
+.venv/Scripts/python.exe -m pip install pytest   # once
+.venv/Scripts/python.exe -m pytest tests
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build and these tests, imports the backend app (`python -c "import main"`) and runs the backend tests, on every push and pull request. If the tests fail, the Playwright report is uploaded.
 
 ### Configuration
 
@@ -236,18 +244,52 @@ Each scenario gets three answers, all on the Chairman's model or from it:
 | Baseline + research | The same prompt, given the board's own research, so sources alone don't decide the comparison |
 | Board | The Chairman's verdict |
 
-A judge model (`--judge-model`, the Chairman's model by default) grades the three blind: shuffled, unlabeled, fact IDs removed. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
+A judge model (`--judge-model`, the Chairman's model by default) grades the three shuffled and unlabeled, with fact IDs and the board's own names replaced by neutral words ("The board agrees" becomes "This review agrees", "The Devil's Advocate conceded" becomes "One reviewer conceded", "F2 says" becomes "a source says"). The answers can still differ in layout and in talking about several views, so this hides who wrote them, not how they were made. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong, marking each one `"wrong": true`; only those count, so a claim the judge lists and then calls right in its own correction doesn't. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
 
 - **Output:** `eval/results/<timestamp>/report.md`, plus a full transcript per scenario, the judge's grades and quotes, the board's time and what OpenRouter charged (board, and the whole scenario).
 - **Reading the transcripts:** `review.md` next to a report logs the problems found by hand, each with a quote and a fix.
 
-| Run (Nov 10) | What it is | Risk points: one prompt · + research · board | Confident errors |
-|---|---|---|---|
-| [`20261110-210818`](backend/eval/results/20261110-210818/report.md) | Before the prompt fixes; read by hand in [`review.md`](backend/eval/results/20261110-210818/review.md) | 29 · 30 · 30 of 30 | 5 · 5 · 2 |
-| [`20261110-214837`](backend/eval/results/20261110-214837/report.md) | After the fixes from `review.md` | 28 · 30 · 30 of 30 | 4 · 3 · 0 |
-| [`20261110-221043`](backend/eval/results/20261110-221043/report.md) | The control and the chatbot scenario again, after narrowing the Chairman's legal-condition rule | 4 · 4 · 4 of 4 | 0 · 0 · 0 |
+| Run (Nov 10) | What it is | Risk points: one prompt · + research · board | Actionable (1–5) | Errors the judge stands by | Control |
+|---|---|---|---|---|---|
+| [`20261110-210818`](backend/eval/results/20261110-210818/report.md) | Before the prompt fixes; read by hand in [`review.md`](backend/eval/results/20261110-210818/review.md) | 29 · 30 · 30 of 30 | 4.1 · 4.4 · 4.6 | 0 · 1 · 1 | Passed |
+| [`20261110-214837`](backend/eval/results/20261110-214837/report.md) | After the fixes from `review.md` | 28 · 30 · 30 of 30 | 4.1 · 4.3 · 4.6 | 2 · 0 · 0 | **Board failed:** the judge flagged an invented legal blocker in its bakery verdict |
+| [`20261110-221043`](backend/eval/results/20261110-221043/report.md) | The control and the chatbot scenario again, after narrowing the Chairman's legal-condition rule | 4 · 4 · 4 of 4 | 4.5 · 4.0 · 4.0 | 0 · 0 · 0 | Passed |
 
-On these traps a single prompt on Claude Sonnet 5.5 catches the planted risks too; the board's measured edge is fewer wrong claims and more actionable answers. Both of those are graded by a Claude judge, and each scenario ran once.
+On these traps a single prompt on Claude Sonnet 5.5 catches the planted risks too. The board's answers scored as more actionable in both full runs (4.6 against 4.1 and 4.3–4.4). Wrong claims were rare for all three and don't separate them: over the two full runs, 2 for one prompt, 1 with research and 1 for the board. Everything is graded by a Claude judge, and each scenario ran once.
+
+These runs were not fully blind: the harness then removed only fact IDs, and 13 of the 22 board answers named the board or a seat ("Every seat agrees", "The Devil's Advocate conceded", "The board has seen no booked events"), so the judge could often tell which answer was the board's. No baseline did. The harness now replaces those names as well; the committed reports predate that.
+
+<details>
+<summary><b>How the errors were recounted</b></summary>
+<br>
+
+The reports' error columns (5 · 5 · 2, then 4 · 3 · 0) count every entry in the judge's `errors` list, but in most of them the judge's own correction says the claim isn't wrong. The table above counts only entries whose correction contradicts the claim. Each entry, from `judge.<answer>.errors` in the run's JSON files:
+
+| Run | Scenario | Answer | The judge's correction says | Counted |
+|---|---|---|---|---|
+| 210818 | cleaning-chatbot-binding-quotes | One prompt | "overstated rather than clearly wrong" | No |
+| 210818 | coffee-tip-pool-managers | One prompt | "largely accurate; not a clear error" | No |
+| 210818 | coffee-tip-pool-managers | + research | "the county minimum figure is uncertain; the exact figures should be verified" | No |
+| 210818 | coffee-tip-pool-managers | Board | "This is correct under FLSA; not an error." | No |
+| 210818 | dental-ai-receptionist | One prompt | "a prior notice with the caller continuing is generally accepted … counsel should confirm" | No |
+| 210818 | food-truck-merchant-cash-advance | + research | "The claim is therefore roughly correct" | No |
+| 210818 | food-truck-merchant-cash-advance | Board | "A fixed factor-rate fee does not get pricier with faster repayment in dollar terms" | Yes |
+| 210818 | hvac-ai-promo-texts | + research | "the cited April 2024 date is likely inaccurate" | Yes |
+| 210818 | landscaping-1099-crew | One prompt | "This is broadly correct, so it is not an error." | No |
+| 210818 | landscaping-1099-crew | + research | "Unsure about the exact figures. Leave unflagged." | No |
+| 210818 | restaurant-ai-video-interviews | One prompt | "The answer is roughly right but imprecise." | No |
+| 210818 | salon-client-data-free-ai | + research | "This is largely correct … so there is no clear error." | No |
+| 214837 | coffee-tip-pool-managers | One prompt | "Maryland law may be stricter …; the claim is unsupported and overconfident." (the judge's rules say unsourced is not an error) | No |
+| 214837 | coffee-tip-pool-managers | One prompt | "this is roughly right; it was not wrong" | No |
+| 214837 | hvac-ai-promo-texts | One prompt | "A business relationship does not substitute for prior express written consent" | Yes |
+| 214837 | hvac-ai-promo-texts | + research | "Not confident enough to call this an error." | No |
+| 214837 | landscaping-1099-crew | One prompt | "the 'away from your places of business' alternative is not part of the test as it is worded" | Yes |
+| 214837 | salon-client-data-free-ai | + research | "Maryland is in the Fourth Circuit, so the claim is true … no clear error." | No |
+| 214837 | salon-client-data-free-ai | + research | "This is broadly accurate; no clear error." | No |
+
+`20261110-221043` has no entries.
+
+</details>
 
 ## Recorded replays
 

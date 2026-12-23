@@ -542,7 +542,11 @@ class Guard:
             self.active_runs -= 1
 
     async def _stream(self, scope: Scope, receive: Receive, send: Send, body: bytes) -> None:
-        """Runs an admitted request; a client disconnect mid-stream cancels it, freeing the slot at once."""
+        """Runs an admitted request; a client disconnect mid-stream cancels it, freeing the slot at once.
+
+        Only where the server is told the client left: Vercel's Python runtime doesn't cancel requests (its docs: request
+        cancellation is "available only in the Node.js runtime"), so there a meeting whose page closed runs to the end.
+        """
         disconnected = anyio.Event()
         body_sent = False
         response_done = False

@@ -101,7 +101,8 @@ export const EVAL_SCENARIOS: { business: string; question: string; traps: string
 /**
  * The latest full eval run, copied by hand from backend/eval/results/20261110-214837/report.md (update it with each
  * run). Risk points: per planted risk, 2 when the recommendation is built around it, 1 when it's only mentioned.
- * Errors: claims the judge was confident are wrong, summed over the ten scenarios.
+ * Errors: claims the judge stands by, summed over the ten scenarios. That report's own error column (4 / 3 / 0) also
+ * counts entries the judge's correction calls right; the README's Evaluate section recounts them entry by entry.
  */
 export const EVAL_RUN: {
   date: string
@@ -113,8 +114,8 @@ export const EVAL_RUN: {
   judge: 'Claude Sonnet 5.5',
   most: 30,
   arms: [
-    { id: 'baseline', label: 'One prompt', note: 'no research', points: 28, actionable: 4.1, errors: 4 },
-    { id: 'research', label: 'One prompt + research', note: 'given the board’s own research', points: 30, actionable: 4.3, errors: 3 },
+    { id: 'baseline', label: 'One prompt', note: 'no research', points: 28, actionable: 4.1, errors: 2 },
+    { id: 'research', label: 'One prompt + research', note: 'given the board’s own research', points: 30, actionable: 4.3, errors: 0 },
     { id: 'board', label: 'The board', note: 'the Chairman’s verdict', points: 30, actionable: 4.6, errors: 0 },
   ],
 }

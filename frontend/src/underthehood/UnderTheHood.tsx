@@ -822,8 +822,8 @@ function Evaluation({ onReplay }: { onReplay: (name: string) => void }) {
       <div className="uth-wrap">
         <SectionHead id="eval" file="backend/eval/run_eval.py" title="Ten traps. The board against one prompt.">
           Each eval scenario hides a risk a careful advisor has to raise. The harness puts the same question to the board and to two single
-          prompts on the Chairman’s model, one of them given the board’s own research. A judge model grades the three final answers blind:
-          shuffled, unlabeled, fact numbers removed.
+          prompts on the Chairman’s model, one of them given the board’s own research. A judge model grades the three final answers
+          shuffled and unlabeled.
         </SectionHead>
 
         <div className="uth-results">
@@ -849,7 +849,7 @@ function Evaluation({ onReplay }: { onReplay: (name: string) => void }) {
             </div>
             <p>
               Points for the planted risks: 2 when the recommendation is built around a risk, 1 when it’s only mentioned. Errors are claims
-              the judge was confident are wrong.
+              the judge listed whose correction says they are wrong.
             </p>
           </figure>
 
@@ -875,8 +875,11 @@ function Evaluation({ onReplay }: { onReplay: (name: string) => void }) {
 
         <p className="uth-status" data-part="text">
           <span className="uth-status__pill">What it shows</span>
-          On these traps one good prompt catches the risks too. Where the board did better was fewer wrong claims and steps the owner can
-          act on this week. The judge is a Claude model grading Claude answers, so read those two columns as a signal, not a proof.
+          On these traps one good prompt catches the risks too. Where the board did better was steps the owner can act on this week; wrong
+          claims were rare for all three. In this run the board also failed the control: it made legal checks a condition of a plain price
+          rise. The judge is a Claude model grading Claude answers, and it could tell the answers apart: fact numbers were removed from the
+          board’s answer only, so the answer given the research still cited them, and half the board’s answers named the board or a seat.
+          Read the scores as a signal, not a proof.
         </p>
 
         <div className="uth-notes">

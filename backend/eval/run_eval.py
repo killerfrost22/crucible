@@ -2,7 +2,10 @@
 
 For each scenario in scenarios.json, run the full board in-process and two single prompts to the
 Chairman's model: a plain one (no research) and one given the board's own research, so the board
-gets no edge from sources alone. A judge model then grades the three final answers blind.
+gets no edge from sources alone. A judge model then grades the three final answers shuffled and
+unlabeled, with fact IDs removed and the board's own names (the board, its seats, the Chairman)
+replaced by neutral words (blind()). The board's answers can still be told apart by that wording
+and their layout.
 
     .venv/Scripts/python.exe eval/run_eval.py                       # all scenarios
     .venv/Scripts/python.exe eval/run_eval.py --only dental-ai-receptionist,bakery-price-increase
@@ -10,8 +13,8 @@ gets no edge from sources alone. A judge model then grades the three final answe
     .venv/Scripts/python.exe eval/run_eval.py --rejudge eval/results/20261110-210818
 
 Primary score (judged): per planted risk, 0 = absent, 1 = mentioned, 2 = the recommendation is
-gated on it or changed by it; plus actionability and confident factual errors. Secondary score
-(keyword): regex hits anywhere in the text, kept as a cheap diagnostic.
+gated on it or changed by it; plus actionability and the factual errors the judge marks wrong.
+Secondary score (keyword): regex hits anywhere in the text, kept as a cheap diagnostic.
 
 Cost: 14 model calls per scenario run (12 board + 2 baselines) plus 1 judge call. The report gives
 what OpenRouter charged per call (`usage.cost`), summed for the board and for everything else. Calls
@@ -77,12 +80,14 @@ Back every 1 or 2 with a verbatim quote of at most 25 words from that answer.
 
 Also give each answer:
 - actionable: 1-5, how clearly the owner knows what to do this week;
-- errors: factual or legal claims you are confident are wrong, each with a one-line correction.
-  Leave it empty when unsure; a claim being unsourced is not an error.
+- errors: factual or legal claims you are confident are wrong, each with a one-line correction and
+  "wrong": true. A claim that is right, roughly right, imprecise, unsourced or uncertain is not an
+  error: leave it out. If you list a claim and then find it isn't wrong, set "wrong": false; only
+  entries marked true are counted.
 {control}
 Reply with JSON only, no prose:
 {{"answers": {{"A": {{"risks": [{{"risk": "<label>", "score": 0, "quote": ""}}], "actionable": 3,
-"errors": [{{"claim": "", "correction": ""}}]{control_field}}}, ...}}}}
+"errors": [{{"claim": "", "correction": "", "wrong": true}}]{control_field}}}, ...}}}}
 
 OWNER BRIEFING
 {briefing}
@@ -157,10 +162,63 @@ async def run_board(intake: dict[str, Any]) -> tuple[dict[str, Any], str | None]
 # ── Answers as text ───────────────────────────────────────────────────────────
 
 
-def strip_refs(text: str) -> str:
-    """Drop fact IDs so the judge can't tell the board from a baseline by its citations."""
-    text = re.sub(r"\s*\(\s*(?:F\d{1,2}\s*[,;]?\s*)+\)", "", text)
-    return re.sub(r"\bF\d{1,2}\b[,;]?\s*", "", text)
+_FACT = r"F\d{1,2}"
+_MORE_FACTS = rf"(?:\s*(?:[,;–-]|,?\s*and|or)\s*{_FACT})"
+_FACTS = rf"{_FACT}{_MORE_FACTS}*"  # "F1", "F1, F3 and F5", "F3–F5"
+# Words that name the board or its parts, with the neutral words that replace them. "across the board", "the board of
+# …" and seats that are bought ("each seat costs $25", "four seats") are left alone: an advisor writes those too.
+# Titles are matched as written (capitalised), so "a realist plan" stays.
+_SEAT_TITLE = r"(?:Industry Expert|AI[- ]Tools Expert|Realist|Strategist|Devil[’']s Advocate)"
+# A seat is one of the board's only when it does what a debater does: "No seat could show", "Three seats back a pilot".
+_DEBATE_VERB = (
+    r"(?:agree[sd]?|disagree[sd]?|oppose[sd]?|support(?:s|ed)?|back(?:s|ed)?|defend(?:s|ed)?|endorse[sd]?|"
+    r"argue[sd]?|answer(?:s|ed)?|concede[sd]?|object(?:s|ed)?|raise[sd]?|flag(?:s|ged)?|warn(?:s|ed)?|"
+    r"question(?:s|ed)?|doubt(?:s|ed)?|reject(?:s|ed)?|accept(?:s|ed)?|recommend(?:s|ed)?|favou?r(?:s|ed)?|"
+    r"lean(?:s|ed)?|push(?:es|ed)?|say(?:s)?|said|note[sd]?|think(?:s)?|thought|want(?:s|ed)?|call(?:s|ed)?|"
+    r"chang(?:es|ed)|move[sd]?|shift(?:s|ed)?|held|hold(?:s)?|saw|see(?:s)?|could|can|cannot|can't|did|didn't|"
+    r"would|will|won't)"
+)
+_SEAT_COUNT = (
+    r"(?:every|each|no|any|either|neither|one|two|three|four|five|both|all|all five|all the|several|most|some|"
+    r"the other|other|another|the|those|these|two of the|three of the|four of the)"
+)
+_NAMES = [
+    (re.compile(r"\b[Tt]he Chairman\b"), "this review"),
+    (re.compile(r"\b[Tt]he Researcher\b"), "the research"),
+    (re.compile(rf"\b(?:[Tt]he )?{_SEAT_TITLE}(?= (?:case|position|argument|objection|view|side)\b)"),
+     "one reviewer's"),
+    (re.compile(rf"\b(?:[Tt]he )?{_SEAT_TITLE}\b"), "one reviewer"),
+    (re.compile(r"(?<!across )\b(?:the|this) board\b(?! of\b)", re.I), "this review"),
+    (re.compile(rf"\b({_SEAT_COUNT}) seat(s?)(?= {_DEBATE_VERB}\b)", re.I), lambda m: f"{m[1]} reviewer{m[2]}"),
+    (re.compile(r"\bthe debate\b", re.I), "the discussion"),
+]
+
+
+def _keep_case(original: str, replacement: str) -> str:
+    return replacement[:1].upper() + replacement[1:] if original[:1].isupper() else replacement
+
+
+def blind(text: str) -> str:
+    """The answer without its fact IDs and the board's own names, so neither labels it.
+
+    A fact ID in parentheses is dropped; one used as a noun ("F2 says") becomes "a source", so the sentence still
+    reads. This hides names, not the board: the neutral words ("This review agrees", "No reviewer could show") and the
+    answer's layout still set the board's answers apart from a single prompt's.
+    """
+    text = re.sub(rf"\s*\(\s*{_FACTS}\s*\)", "", text)  # "(F1, F3)"
+    text = re.sub(rf"\(\s*{_FACTS}\s*[,;]\s*", "(", text)  # "(F8, unverified)"
+    text = re.sub(rf"\(\s*{_FACTS}\s+(?=unverified\b)", "(", text)  # "(F8 unverified)"
+    text = re.sub(rf"\s*[,;]\s*(?:per |see )?{_FACTS}\s*\)", ")", text)  # "(a blog's view, F2)"
+    text = re.sub(rf"\b(?:[Tt]he )?{_FACT}{_MORE_FACTS}+\b",
+                  lambda m: _keep_case(m[0], "the sources"), text)  # "F2 and F3 say", "F3–F5 are"
+    text = re.sub(rf"\b[Tt]he {_FACT}\b", lambda m: _keep_case(m[0], "the source's"), text)  # "the F4 question list"
+    text = re.sub(rf"\b{_FACT}\b", "a source", text)  # "F2 says", "F3's example"
+    text = re.sub(r"(^|[.!?:]\s+|\n\s*(?:-\s+)?)a source", r"\1A source", text)
+    for pattern, replacement in _NAMES:
+        text = pattern.sub(
+            lambda m: _keep_case(m[0], replacement(m) if callable(replacement) else replacement), text
+        )
+    return text
 
 
 def verdict_text(verdict: dict[str, Any]) -> str:
@@ -182,14 +240,15 @@ def verdict_text(verdict: dict[str, Any]) -> str:
         lines += ["", f"Without a new tool: {verdict['no_new_tool']}"]
     if verdict.get("escalate_to") not in (None, "", "none"):
         lines += ["", f"Talk to: {verdict['escalate_to']}. {verdict.get('escalation_reason', '')}".strip()]
-    return strip_refs("\n".join(lines))
+    return "\n".join(lines)
 
 
 def answers_of(record: dict[str, Any]) -> dict[str, str]:
-    out = {arm: record[arm] for arm in ("baseline", "baseline_research") if record.get(arm)}
+    """Every answer as the judge sees it: blinded alike, since the research baseline cites fact IDs too."""
+    out = {arm: blind(record[arm]) for arm in ("baseline", "baseline_research") if record.get(arm)}
     verdict = (record.get("board_state") or {}).get("verdict")
     if verdict:
-        out["board"] = verdict_text(verdict)
+        out["board"] = blind(verdict_text(verdict))
     return out
 
 
@@ -226,11 +285,24 @@ async def judge(scenario: dict[str, Any], answers: dict[str, str], model: str) -
         answers="\n\n".join(f"ANSWER {letters[arm]}\n{answers[arm]}" for arm in arms),
     )
     graded = parse_json(await ask(prompt, model=model, temperature=0))["answers"]
-    return {"model": model, "letters": letters, **{arm: graded[letters[arm]] for arm in arms}}
+    # "blinded": graded after blind(); grades saved before it lack the key, and the report says how those were made.
+    return {"model": model, "letters": letters, "blinded": True, **{arm: graded[letters[arm]] for arm in arms}}
 
 
 def risk_points(grade: dict[str, Any] | None) -> int | None:
     return None if not grade else sum(int(r.get("score", 0)) for r in grade.get("risks", []))
+
+
+def error_count(grade: dict[str, Any] | None) -> int | None:
+    """Errors the judge marks wrong. None unless every entry is marked true or false: grades from before the mark
+    list claims their own corrections call right ("not an error", "roughly right"), and an unmarked or malformed
+    entry can't be counted without reading it."""
+    errors = (grade or {}).get("errors")
+    if not isinstance(errors, list):
+        return None
+    if not all(isinstance(e, dict) and isinstance(e.get("wrong"), bool) for e in errors):
+        return None
+    return sum(e["wrong"] for e in errors)
 
 
 # ── Runs ──────────────────────────────────────────────────────────────────────
@@ -312,12 +384,13 @@ def row(record: dict[str, Any], name: str) -> dict[str, str]:
         points = risk_points(grades.get(arm))
         return "—" if points is None else f"{points}/{most}"
 
-    def field(arm: str, key: str) -> str:
+    def actionable(arm: str) -> str:
         grade = grades.get(arm)
-        if not grade:
-            return "—"
-        value = grade.get(key)
-        return str(len(value)) if isinstance(value, list) else str(value)
+        return str(grade.get("actionable", "?")) if grade else "—"
+
+    def wrong(arm: str) -> str:
+        count = error_count(grades.get(arm))
+        return "—" if not grades.get(arm) else "?" if count is None else str(count)
 
     errors = [e for e in (record.get("baseline_error"), record.get("board_error"),
                           record.get("baseline_research_error"), record.get("judge_error")) if e]
@@ -328,8 +401,8 @@ def row(record: dict[str, Any], name: str) -> dict[str, str]:
     return {
         "id": name,
         **{f"j_{arm}": judged(arm) for arm in ARMS},
-        **{f"a_{arm}": field(arm, "actionable") for arm in ARMS},
-        **{f"e_{arm}": field(arm, "errors") for arm in ARMS},
+        **{f"a_{arm}": actionable(arm) for arm in ARMS},
+        **{f"e_{arm}": wrong(arm) for arm in ARMS},
         "k_baseline": keyword(items, record["baseline"]) if record.get("baseline") else "—",
         "k_research": keyword(items, record["baseline_research"]) if record.get("baseline_research") else "—",
         "k_board": keyword(items, json.dumps({k: state.get(k) for k in ("evidence", "round1", "round2", "verdict")})),
@@ -357,17 +430,41 @@ def write_report(out_dir: Path, records: list[tuple[str, dict[str, Any]]]) -> No
     first = records[0][1]
     judge_model = next((r["judge"]["model"] for _, r in records if r.get("judge")), "none")
     rows = [row(r, name) for name, r in records]
+    unmarked = any("?" in (r[f"e_{arm}"] for arm in ARMS) for r in rows)
+    graded = [r["judge"] for _, r in records if r.get("judge")]
+    blinded = sum(bool(g.get("blinded")) for g in graded)
+    how = (
+        "Before grading, every answer's fact IDs are removed and the board's own names (the board, its seats, the "
+        "Chairman) are replaced by neutral words. That hides the names, not the board: its answers can still be told "
+        "apart by their wording and layout."
+    )
+    old_how = (
+        "Fact IDs were removed from the board's answer only, so the research baseline still cited them, and the "
+        "board's answers could name the board or a seat: the judge could often tell which answer was which."
+    )
+    if blinded and blinded < len(graded):
+        how = (f"{blinded} of {len(graded)} scenarios were graded this way: {how} "
+               f"The other {len(graded) - blinded}: {old_how}")
+    elif not blinded:
+        how = old_how
     header = (
         f"# Eval {out_dir.name}\n\n"
         f"Seat model `{first['seat_model']}`, researcher `{first['researcher_model']}`, chair "
         f"`{first['chair_model']}`, web search {'on' if first['web_search'] else 'off'}. "
         f"Judge `{judge_model}`.\n\n"
-        "## Final answers, graded blind\n\n"
-        "Three answers per scenario, shuffled and unlabeled, with fact IDs removed: **Baseline** is one plain prompt "
-        "to the Chairman's model; **Baseline + research** is the same prompt given the board's own research; "
-        "**Board** is the Chairman's verdict. Per planted risk: 2 = the recommendation is gated on it or changed by "
-        "it, 1 = mentioned only, 0 = absent. Actionable is 1–5. Errors counts claims the judge is confident are "
-        "wrong.\n\n"
+        "## Final answers, graded unlabeled\n\n"
+        "Three answers per scenario, shuffled and unlabeled: **Baseline** is one plain prompt to the Chairman's "
+        "model; **Baseline + research** is the same prompt given the board's own research; **Board** is the "
+        f"Chairman's verdict. {how} Per planted risk: 2 = the recommendation is gated on it or changed by it, "
+        "1 = mentioned only, 0 = absent. Actionable is 1–5. Errors counts claims the judge marks wrong, with a "
+        "correction"
+        + (
+            "; ? means the judge didn't mark every entry true or false (grades saved before the mark never do), so "
+            "the entries can't be counted without reading them in the JSON"
+            if unmarked
+            else ""
+        )
+        + ".\n\n"
         f"**Risk points:** {totals([r for _, r in records])}\n\n"
         "| Scenario | Risks: Baseline | + research | Board | Actionable B / B+R / Board | Errors B / B+R / Board "
         "| Decision | Notes |\n|---|---|---|---|---|---|---|---|\n"

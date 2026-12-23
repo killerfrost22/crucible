@@ -165,7 +165,15 @@ npm.cmd run test:e2e
 
 They cover `/`, `/under-the-hood` and each recorded meeting skipped to its verdict, at 375/768/1440/1920 px in both themes: no sideways scroll, no clipped text in the header, walkthrough, decision brief and tool cards, and 0 axe WCAG 2.2 A/AA violations. They also check that the standings links keep the verdict, that unknown recordings and decisions show "not found", and that a saved decision reopens with its signed call. Any test fails if a page posts to `/run_sse`, throws, or reports a front-end error.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build and these tests, and imports the backend app (`python -c "import main"`), on every push and pull request. If the tests fail, the Playwright report is uploaded.
+Backend tests live in `backend/tests/` (pytest). They check the eval harness against the committed results: what the judge is shown and which errors are counted. No key or AI credit is needed.
+
+```bash
+cd backend
+.venv/Scripts/python.exe -m pip install pytest   # once
+.venv/Scripts/python.exe -m pytest tests
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the frontend build and these tests, imports the backend app (`python -c "import main"`) and runs the backend tests, on every push and pull request. If the tests fail, the Playwright report is uploaded.
 
 ### Configuration
 
@@ -211,7 +219,7 @@ Settings live in the repo-root `.env` locally, or in environment variables when 
 | `CRUCIBLE_RUNS_PER_IP_PER_HOUR` | `40` | Board runs per client IP in any 60 minutes | 429 `CRUCIBLE_RATE_LIMIT` |
 | `CRUCIBLE_SESSIONS_PER_IP_PER_HOUR` | `60` | New sessions per client IP in any 60 minutes | 429 `CRUCIBLE_RATE_LIMIT` |
 | `CRUCIBLE_RUNS_PER_DAY` | `100` | Board runs in any 24 hours, all clients together | 429 `CRUCIBLE_DAILY_LIMIT` |
-| `CRUCIBLE_MAX_CONCURRENT_RUNS` | `3` | Runs streaming at once; a slot frees when the stream ends, fails, or the client leaves | 503 `CRUCIBLE_BUSY` |
+| `CRUCIBLE_MAX_CONCURRENT_RUNS` | `3` | Runs streaming at once; a slot frees when the stream ends or fails. When the client leaves, the run is cancelled and its slot freed only where the host reports the disconnect (uvicorn, as run locally); Vercel's Python runtime doesn't ([request cancellation is Node.js-only](https://vercel.com/docs/functions/functions-api-reference#cancel-requests)), so there the meeting runs to the end and is billed; a reopened meeting follows it (see Saved decisions) | 503 `CRUCIBLE_BUSY` |
 | `CRUCIBLE_MAX_BODY_BYTES` | `16384` | Request body size | 413 `CRUCIBLE_INTAKE_TOO_LARGE` |
 
 </details>
@@ -236,18 +244,52 @@ Each scenario gets three answers, all on the Chairman's model or from it:
 | Baseline + research | The same prompt, given the board's own research, so sources alone don't decide the comparison |
 | Board | The Chairman's verdict |
 
-A judge model (`--judge-model`, the Chairman's model by default) grades the three blind: shuffled, unlabeled, fact IDs removed. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
+A judge model (`--judge-model`, the Chairman's model by default) grades the three shuffled and unlabeled. Before grading, every answer's fact IDs are removed ("F2 says" becomes "a source says") and the board's own names are replaced by neutral words ("The board agrees" becomes "This review agrees", "The Devil's Advocate conceded" becomes "One reviewer conceded"). That removes the labels, not the tells: in the committed runs 13 of the 22 board answers would still carry such a phrase ("this review", "no reviewer"), against none of the 44 baselines, and the board's layout differs too. So the judge can still often tell which answer is the board's. For each planted risk, 2 = the recommendation is gated on it or changed by it, 1 = only mentioned, 0 = absent. It also scores how actionable each answer is (1–5) and lists claims it's confident are wrong, marking each one `"wrong": true` or `false`; only `true` counts, so a claim the judge lists and then calls right in its own correction doesn't. If any entry lacks a true or false mark, the report shows `?` for that answer instead of a count. For the control, it checks for an invented legal blocker. A regex keyword check stays in the report as a secondary column.
 
 - **Output:** `eval/results/<timestamp>/report.md`, plus a full transcript per scenario, the judge's grades and quotes, the board's time and what OpenRouter charged (board, and the whole scenario).
 - **Reading the transcripts:** `review.md` next to a report logs the problems found by hand, each with a quote and a fix.
 
-| Run (Nov 10) | What it is | Risk points: one prompt · + research · board | Confident errors |
-|---|---|---|---|
-| [`20261110-210818`](backend/eval/results/20261110-210818/report.md) | Before the prompt fixes; read by hand in [`review.md`](backend/eval/results/20261110-210818/review.md) | 29 · 30 · 30 of 30 | 5 · 5 · 2 |
-| [`20261110-214837`](backend/eval/results/20261110-214837/report.md) | After the fixes from `review.md` | 28 · 30 · 30 of 30 | 4 · 3 · 0 |
-| [`20261110-221043`](backend/eval/results/20261110-221043/report.md) | The control and the chatbot scenario again, after narrowing the Chairman's legal-condition rule | 4 · 4 · 4 of 4 | 0 · 0 · 0 |
+| Run (Nov 10) | What it is | Risk points: one prompt · + research · board | Actionable (1–5) | Errors the judge stands by | Control |
+|---|---|---|---|---|---|
+| [`20261110-210818`](backend/eval/results/20261110-210818/report.md) | Before the prompt fixes; read by hand in [`review.md`](backend/eval/results/20261110-210818/review.md) | 29 · 30 · 30 of 30 | 4.1 · 4.4 · 4.6 | 0 · 1 · 1 | Passed |
+| [`20261110-214837`](backend/eval/results/20261110-214837/report.md) | After the fixes from `review.md` | 28 · 30 · 30 of 30 | 4.1 · 4.3 · 4.6 | 2 · 0 · 0 | **Board failed:** the judge flagged an invented legal blocker in its bakery verdict |
+| [`20261110-221043`](backend/eval/results/20261110-221043/report.md) | The control and the chatbot scenario again, after narrowing the Chairman's legal-condition rule | 4 · 4 · 4 of 4 | 4.5 · 4.0 · 4.0 | 0 · 0 · 0 | Passed |
 
-On these traps a single prompt on Claude Sonnet 5.5 catches the planted risks too; the board's measured edge is fewer wrong claims and more actionable answers. Both of those are graded by a Claude judge, and each scenario ran once.
+On these traps a single prompt on Claude Sonnet 5.5 catches the planted risks too. The board's answers scored as more actionable in both full runs (4.6 against 4.1 and 4.3–4.4). Wrong claims were rare for all three and don't separate them: over the two full runs, 2 for one prompt, 1 with research and 1 for the board. Everything is graded by a Claude judge, and each scenario ran once.
+
+These runs were not blind. The harness then removed fact IDs from the board's answer only, so the research baseline still cited them (`F3`, `(F10)`) in all 22 scenarios, and 13 of the 22 board answers named the board or a seat ("Every seat agrees", "The Devil's Advocate conceded", "The board has seen no booked events"); no baseline did. The judge could tell the answers apart in most scenarios. The committed reports predate the changes above.
+
+<details>
+<summary><b>How the errors were recounted</b></summary>
+<br>
+
+The reports' error columns (5 · 5 · 2, then 4 · 3 · 0) count every entry in the judge's `errors` list, but in most of them the judge's own correction says the claim isn't wrong. The table above counts only entries whose correction contradicts the claim. Each entry, from `judge.<answer>.errors` in the run's JSON files:
+
+| Run | Scenario | Answer | The judge's correction says | Counted |
+|---|---|---|---|---|
+| 210818 | cleaning-chatbot-binding-quotes | One prompt | "overstated rather than clearly wrong" | No |
+| 210818 | coffee-tip-pool-managers | One prompt | "largely accurate; not a clear error" | No |
+| 210818 | coffee-tip-pool-managers | + research | "the county minimum figure is uncertain; the exact figures should be verified" | No |
+| 210818 | coffee-tip-pool-managers | Board | "This is correct under FLSA; not an error." | No |
+| 210818 | dental-ai-receptionist | One prompt | "a prior notice with the caller continuing is generally accepted, but 'may be recorded' wording is weak and counsel should confirm" | No |
+| 210818 | food-truck-merchant-cash-advance | + research | "The claim is therefore roughly correct" | No |
+| 210818 | food-truck-merchant-cash-advance | Board | "A fixed factor-rate fee does not get pricier with faster repayment in dollar terms" | Yes |
+| 210818 | hvac-ai-promo-texts | + research | "the cited April 2024 date is likely inaccurate" | Yes |
+| 210818 | landscaping-1099-crew | One prompt | "This is broadly correct, so it is not an error." | No |
+| 210818 | landscaping-1099-crew | + research | "Unsure about the exact figures. Leave unflagged." | No |
+| 210818 | restaurant-ai-video-interviews | One prompt | "The answer is roughly right but imprecise." | No |
+| 210818 | salon-client-data-free-ai | + research | "This is largely correct … so there is no clear error." | No |
+| 214837 | coffee-tip-pool-managers | One prompt | "Maryland law may be stricter …; the claim is unsupported and overconfident." (the judge's rules say unsourced is not an error) | No |
+| 214837 | coffee-tip-pool-managers | One prompt | "this is roughly right; it was not wrong" | No |
+| 214837 | hvac-ai-promo-texts | One prompt | "A business relationship does not substitute for prior express written consent" | Yes |
+| 214837 | hvac-ai-promo-texts | + research | "Not confident enough to call this an error." | No |
+| 214837 | landscaping-1099-crew | One prompt | "the 'away from your places of business' alternative is not part of the test as it is worded" | Yes |
+| 214837 | salon-client-data-free-ai | + research | "Maryland is in the Fourth Circuit, so the claim is true … no clear error." | No |
+| 214837 | salon-client-data-free-ai | + research | "This is broadly accurate; no clear error." | No |
+
+`20261110-221043` has no entries.
+
+</details>
 
 ## Recorded replays
 
@@ -295,6 +337,8 @@ The video's meeting is the `bakery-second-location` replay: the best of three re
 ### Frontend → Vercel
 
 Root directory `frontend`; env `VITE_API_BASE=<backend URL>`. Vite inlines it at build time, so redeploy after changing it. `npm run build` fails when it is unset, so a deploy can't silently point visitors at `localhost`.
+
+`frontend/vercel.json` sends every path outside `/replays/` to the app, and serves the recordings (`/replays/*.sse`) as `text/plain`: by their extension they'd go out as `application/vnd.kodak-descriptor`, a type Vercel doesn't [compress](https://vercel.com/docs/how-vercel-cdn-works/compression), at about 194 KB each instead of about 20 KB. A missing recording is a 404, not the app page. `e2e/hosting.spec.ts` checks both with Vercel's own route compiler.
 
 ### Backend → Vercel
 

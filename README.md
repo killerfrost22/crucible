@@ -219,7 +219,7 @@ Settings live in the repo-root `.env` locally, or in environment variables when 
 | `CRUCIBLE_RUNS_PER_IP_PER_HOUR` | `40` | Board runs per client IP in any 60 minutes | 429 `CRUCIBLE_RATE_LIMIT` |
 | `CRUCIBLE_SESSIONS_PER_IP_PER_HOUR` | `60` | New sessions per client IP in any 60 minutes | 429 `CRUCIBLE_RATE_LIMIT` |
 | `CRUCIBLE_RUNS_PER_DAY` | `100` | Board runs in any 24 hours, all clients together | 429 `CRUCIBLE_DAILY_LIMIT` |
-| `CRUCIBLE_MAX_CONCURRENT_RUNS` | `3` | Runs streaming at once; a slot frees when the stream ends, fails, or the client leaves | 503 `CRUCIBLE_BUSY` |
+| `CRUCIBLE_MAX_CONCURRENT_RUNS` | `3` | Runs streaming at once; a slot frees when the stream ends or fails. When the client leaves, the run is cancelled and its slot freed only where the host reports the disconnect (uvicorn, as run locally); Vercel's Python runtime doesn't ([request cancellation is Node.js-only](https://vercel.com/docs/functions/functions-api-reference#cancel-requests)), so there the meeting runs to the end and is billed; a reopened meeting follows it (see Saved decisions) | 503 `CRUCIBLE_BUSY` |
 | `CRUCIBLE_MAX_BODY_BYTES` | `16384` | Request body size | 413 `CRUCIBLE_INTAKE_TOO_LARGE` |
 
 </details>

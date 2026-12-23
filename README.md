@@ -338,6 +338,8 @@ The video's meeting is the `bakery-second-location` replay: the best of three re
 
 Root directory `frontend`; env `VITE_API_BASE=<backend URL>`. Vite inlines it at build time, so redeploy after changing it. `npm run build` fails when it is unset, so a deploy can't silently point visitors at `localhost`.
 
+`frontend/vercel.json` sends every path outside `/replays/` to the app, and serves the recordings (`/replays/*.sse`) as `text/plain`: by their extension they'd go out as `application/vnd.kodak-descriptor`, a type Vercel doesn't [compress](https://vercel.com/docs/how-vercel-cdn-works/compression), at about 194 KB each instead of about 20 KB. A missing recording is a 404, not the app page. `e2e/hosting.spec.ts` checks both with Vercel's own route compiler.
+
 ### Backend → Vercel
 
 Each request can land on a different function instance, so sessions must live in Postgres.
